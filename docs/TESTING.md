@@ -57,7 +57,7 @@ Press **Open backups folder**: there is a `.csv` file you can open in Numbers/Ex
 
 ## 5a. Dry run with 3
 
-- In **5 · Remove reposts**: Order **newest → oldest**, Which **only the first N**, set **N = 3**.
+- In **5 · Remove reposts**: Order **oldest → newest**, Which **only the first N**, set **N = 3**.
 - Make sure **Dry run** is ticked. Press **Start dry run**.
 
 ✅ *Check:* the log lists **3** lines starting with `would remove`, each with a link. Nothing was sent.
@@ -70,7 +70,7 @@ Open one of the links: it is still reposted.
 - The app first writes a fresh backup, then removes 3.
 
 ✅ *Check:* the counters show **✔ 3  ✘ 0**. Press **Verify**: it should say **all targeted reposts are gone**.
-In the browser, reload your Reposts tab: the 3 newest are gone.
+In the browser, reload your Reposts tab and scroll to the very bottom: the 3 oldest are gone.
 
 ## 6. Tell me how it went
 

@@ -3,7 +3,7 @@
 A small desktop app (Rust, one window) that cleans up **your own** public TikTok activity by driving **your own browser**:
 
 - ✅ **Back up** all your reposts (JSON + CSV) — always, before anything is removed
-- ✅ **Remove reposts** — newest → oldest or oldest → newest, all / first N / all except latest N / only older than a date, with an exclude list
+- ✅ **Remove reposts** — oldest → newest (default) or newest → oldest, all / first N / all except latest N / only older than a date, with an exclude list
 - ✅ **Dry run** — shows exactly what would be removed and sends nothing
 - ✅ **Resume** — stop any time; next start continues where it left off
 - ✅ **Adaptive speed** — goes fast, slows down by itself when TikTok pushes back, stops before it gets dangerous

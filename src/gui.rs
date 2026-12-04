@@ -504,8 +504,8 @@ impl App {
         ui.add_enabled_ui(!self.running, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Order:");
-                ui.radio_value(&mut self.order, Order::NewestFirst, Order::NewestFirst.label());
                 ui.radio_value(&mut self.order, Order::OldestFirst, Order::OldestFirst.label());
+                ui.radio_value(&mut self.order, Order::NewestFirst, Order::NewestFirst.label());
             });
             ui.horizontal(|ui| {
                 ui.label("Which:");
