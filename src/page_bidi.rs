@@ -92,7 +92,35 @@ impl BidiPage {
             _tasks: [writer, reader],
         };
 
+        // A session left over from a previous run of the app can take a moment
+        // to be cleaned up after its connection closed: retry briefly.
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match me.new_session(&opts).await {
+                Err(e) if attempt < 6 && e.to_string().contains("session not created") => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                r => break r?,
+            }
+        }
+
+        // ttw.js before TikTok's own code, on every page in this profile.
         me.cmd(
+            "script.addPreloadScript",
+            json!({ "functionDeclaration": format!("() => {{\n{BRIDGE_JS}\n}}") }),
+        )
+        .await
+        .context("installing the page bridge")?;
+
+        me.pick_context().await?;
+        // And right now, for a page that is already open.
+        let _ = me.eval_raw(BRIDGE_JS.to_string()).await;
+        Ok(me)
+    }
+
+    async fn new_session(&self, opts: &BidiOptions) -> Result<()> {
+        self.cmd(
             "session.new",
             json!({ "capabilities": { "alwaysMatch": { "acceptInsecureCerts": opts.accept_insecure_certs } } }),
         )
@@ -107,19 +135,7 @@ impl BidiPage {
                 e
             }
         })?;
-
-        // ttw.js before TikTok's own code, on every page in this profile.
-        me.cmd(
-            "script.addPreloadScript",
-            json!({ "functionDeclaration": format!("() => {{\n{BRIDGE_JS}\n}}") }),
-        )
-        .await
-        .context("installing the page bridge")?;
-
-        me.pick_context().await?;
-        // And right now, for a page that is already open.
-        let _ = me.eval_raw(BRIDGE_JS.to_string()).await;
-        Ok(me)
+        Ok(())
     }
 
     async fn cmd(&self, method: &str, params: Value) -> Result<Value> {
@@ -230,8 +246,22 @@ impl BidiPage {
     }
 }
 
+impl Drop for BidiPage {
+    /// Close the WebSocket so the browser ends our session (Reconnect works).
+    fn drop(&mut self) {
+        for t in &self._tasks {
+            t.abort();
+        }
+    }
+}
+
 #[async_trait]
 impl JsEval for BidiPage {
+    async fn close_session(&self) {
+        let _ =
+            tokio::time::timeout(Duration::from_secs(3), self.cmd("session.end", json!({}))).await;
+    }
+
     async fn eval_string(&self, expr: String) -> Result<String> {
         match self.eval_raw(expr.clone()).await {
             // The tab was closed: find (or open) a TikTok tab again, once.

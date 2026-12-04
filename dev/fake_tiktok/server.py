@@ -12,7 +12,10 @@ PAGE = """<!doctype html><html><body>
 // Simulates TikTok's signer: wraps fetch and adds X-Bogus to every API call.
 const f = window.fetch;
 window.fetch = function(u, init) { u = String(u); if (u.includes('/api/') || u.includes('/tiktok/')) u += (u.includes('?')?'&':'?') + 'X-Bogus=SIGNED' + Math.floor(Math.random()*1000); return f.call(this, u, init); };
-async function openReposts() { await fetch('/api/repost/item_list/?secUid=SEC123&count=3&cursor=0&msToken=abc', {credentials:'include'}); }
+// Like the real site, opening your profile is a full page load (a new document).
+function openReposts() { location.href = '/@testuser?tab=reposts'; }
+async function loadReposts() { await fetch('/api/repost/item_list/?secUid=SEC123&count=3&cursor=0&msToken=abc', {credentials:'include'}); }
+if (location.search.includes('tab=reposts')) setTimeout(loadReposts, 300);
 // The test harness plays the user by pushing JS through this event stream.
 new EventSource('/__events').onmessage = (e) => { try { eval(e.data); } catch (err) { console.error(err); } };
 async function unrepost(id) { history.pushState({}, '', '/@someone/video/' + id); await fetch('/tiktok/v1/upvote/delete?item_id=' + id + '&aid=1988', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded','tt-csrf-token':'x'}, body:'item_id=' + id}); }

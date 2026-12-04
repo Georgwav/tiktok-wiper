@@ -28,6 +28,8 @@ pub trait TikTokPage: Send + Sync {
     async fn send(&self, req: &PreparedRequest) -> Result<RawResponse>;
     /// Is a captcha / verification puzzle on screen?
     async fn captcha_visible(&self) -> Result<bool>;
+    /// End the remote-control session cleanly (before reconnecting).
+    async fn close(&self) {}
 }
 
 /// Something that can evaluate a JavaScript expression in the TikTok tab
@@ -35,6 +37,7 @@ pub trait TikTokPage: Send + Sync {
 #[async_trait]
 pub trait JsEval: Send + Sync {
     async fn eval_string(&self, expr: String) -> Result<String>;
+    async fn close_session(&self) {}
 }
 
 /// Wrap a `window.__TTW` call: re-install the bridge if the page lost it, and
@@ -67,6 +70,9 @@ impl<T: JsEval> TikTokPage for T {
     }
     async fn captcha_visible(&self) -> Result<bool> {
         call(self, "window.__TTW.captcha()").await
+    }
+    async fn close(&self) {
+        self.close_session().await
     }
 }
 

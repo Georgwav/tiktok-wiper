@@ -254,7 +254,9 @@ impl Worker {
 
     async fn connect(&mut self, engine: Engine, opts: BidiOptions) -> Result<()> {
         let port = self.store.lock().unwrap().data.settings.debug_port;
-        self.page = None;
+        if let Some(old) = self.page.take() {
+            old.close().await;
+        }
         let page: Result<Arc<dyn TikTokPage>> = match engine {
             Engine::Chromium => {
                 let ws = tokio::task::spawn_blocking(move || {

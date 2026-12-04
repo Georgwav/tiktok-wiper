@@ -269,6 +269,9 @@ pub fn score(action: ActionKind, c: &Captured) -> i32 {
             }
             if url.contains("repost") {
                 s += 20;
+            } else {
+                // Other feeds also return "itemList" (e.g. notifications).
+                s -= 10;
             }
             if url.contains("item_list") {
                 s += 10;

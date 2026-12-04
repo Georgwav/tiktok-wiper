@@ -133,6 +133,25 @@ fn main() {
         .unwrap();
     wait_for(&h, "login", |e| matches!(e, Ev::Login(w) if w.logged_in));
 
+    println!("== reconnect (as if the user pressed Reconnect)");
+    h.cmd
+        .send(Cmd::Connect(
+            engine,
+            BidiOptions {
+                accept_insecure_certs: true,
+            },
+        ))
+        .unwrap();
+    wait_for(
+        &h,
+        "login again",
+        |e| matches!(e, Ev::Login(w) if w.logged_in),
+    );
+
+    // Like real TikTok: lots of requests before you open your profile, and
+    // opening the profile is a full page load.
+    user("for (let i = 0; i < 60; i++) fetch('/api/noise/' + i)");
+
     println!("== teach reposts list");
     h.cmd
         .send(Cmd::StartLearn(ActionKind::ListReposts))
