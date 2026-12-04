@@ -3,7 +3,7 @@
 Goal of this first test: connect, back up everything, then remove **exactly 3** reposts —
 first as a dry run (nothing happens), then for real. Takes about 10 minutes.
 
-You need: a Mac or an Arch Linux PC, and Chrome, Brave, Edge, Chromium or Vivaldi installed.
+You need: a Mac or an Arch Linux PC, and Zen (or Firefox, Chrome, Brave, Edge, Chromium, Vivaldi) installed.
 
 ---
 
@@ -19,7 +19,7 @@ The first build takes a few minutes. A window called **TikTok Wiper** opens.
 
 ## 1. Browser
 
-- In box **1 · Browser**, pick a browser from the dropdown (e.g. *Brave*).
+- In box **1 · Browser**, pick a browser from the dropdown (e.g. *Zen*).
 - Press **Launch**. A new browser window opens on tiktok.com.
   It looks empty/logged out: that's normal, it's a fresh profile only for this app.
 - The dot next to the buttons turns green: **● connected**.

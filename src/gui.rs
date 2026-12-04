@@ -291,7 +291,12 @@ impl App {
                 self.browser_idx = 0;
             }
             if ui.button("Reconnect").on_hover_text("Attach to the browser if it is already open").clicked() {
-                self.send(Cmd::Connect);
+                let engine = self
+                    .browsers
+                    .get(self.browser_idx)
+                    .map(|b| b.engine)
+                    .unwrap_or(browser::Engine::Chromium);
+                self.send(Cmd::Connect(engine, Default::default()));
             }
             status_dot(ui, self.connected, if self.connected { "connected" } else { "not connected" });
         });

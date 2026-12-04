@@ -3,10 +3,11 @@
 //! user's own browser tab.
 
 use crate::backup;
-use crate::browser::{self, BrowserInfo};
+use crate::browser::{self, BrowserInfo, Engine};
 use crate::listing;
 use crate::model::{ActionKind, Captured, Item, WhoAmI};
 use crate::page::{CdpPage, TikTokPage};
+use crate::page_bidi::{BidiOptions, BidiPage};
 use crate::paths::Paths;
 use crate::runner::{self, Control, RunEvent, RunSpec};
 use crate::selection::{self, Selection};
@@ -36,7 +37,8 @@ pub struct RunRequest {
 #[derive(Debug, Clone)]
 pub enum Cmd {
     Launch(BrowserInfo),
-    Connect,
+    /// Attach to an already-open browser of this kind.
+    Connect(Engine, BidiOptions),
     CheckLogin,
     StartLearn(ActionKind),
     FinishLearn(ActionKind),
@@ -205,7 +207,7 @@ impl Worker {
     async fn handle(&mut self, cmd: Cmd) -> Result<()> {
         match cmd {
             Cmd::Launch(b) => self.launch(b).await,
-            Cmd::Connect => self.connect().await,
+            Cmd::Connect(e, o) => self.connect(e, o).await,
             Cmd::CheckLogin => self.check_login().await.map(|_| ()),
             Cmd::StartLearn(a) => {
                 let seq = self.page()?.seq().await?;
@@ -247,18 +249,35 @@ impl Worker {
             ));
             browser::launch(&b, &self.paths.profiles(), port)?;
         }
-        self.connect().await
+        self.connect(b.engine, BidiOptions::default()).await
     }
 
-    async fn connect(&mut self) -> Result<()> {
+    async fn connect(&mut self, engine: Engine, opts: BidiOptions) -> Result<()> {
         let port = self.store.lock().unwrap().data.settings.debug_port;
-        let ws = tokio::task::spawn_blocking(move || {
-            browser::wait_for_ws_url(port, Duration::from_secs(20))
-        })
-        .await??;
-        match CdpPage::connect(&ws).await {
+        self.page = None;
+        let page: Result<Arc<dyn TikTokPage>> = match engine {
+            Engine::Chromium => {
+                let ws = tokio::task::spawn_blocking(move || {
+                    browser::wait_for_ws_url(port, Duration::from_secs(20))
+                })
+                .await??;
+                CdpPage::connect(&ws).await.map(|p| Arc::new(p) as _)
+            }
+            Engine::Firefox => {
+                tokio::task::spawn_blocking(move || {
+                    browser::wait_for_port(port, Duration::from_secs(30))
+                })
+                .await??;
+                // Firefox needs a moment after opening the port.
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                BidiPage::connect(port, opts)
+                    .await
+                    .map(|p| Arc::new(p) as _)
+            }
+        };
+        match page {
             Ok(p) => {
-                self.page = Some(Arc::new(p));
+                self.page = Some(p);
                 (self.out)(Ev::Connected(true));
                 self.log("Connected to the browser. If you are not logged in to TikTok in that window yet, log in now, then press \"Check login\".");
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -370,6 +389,15 @@ impl Worker {
         {
             let mut s = self.store.lock().unwrap();
             s.data.templates.insert(a, t.clone());
+            // The repost you removed by hand while teaching is already gone.
+            if a == ActionKind::RemoveRepost
+                && let Some(id) = &t.example_id
+            {
+                s.mark_done(a, id);
+                if let Some(list) = s.data.last_list.get_mut(&ActionKind::ListReposts) {
+                    list.retain(|i| &i.id != id);
+                }
+            }
             s.save()?;
         }
         if a.is_list() {

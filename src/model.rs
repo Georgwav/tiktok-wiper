@@ -54,9 +54,9 @@ impl ActionKind {
                  Scroll down a little so a few more reposts load. Then come back here and click \"I did it\"."
             }
             ActionKind::RemoveRepost => {
-                "In the browser window: open ONE of your reposted videos (click it in the Reposts tab so the video opens). \
-                 Click the Repost button on that video so it is no longer reposted. Then come back here and click \"I did it\". \
-                 (This removes that one repost for real — it is already in your backup.)"
+                "In the browser window: open ONE OLD reposted video (scroll down in the Reposts tab and click an old one, \
+                 not one of the newest you want to keep). Click the Repost button on that video so it is no longer reposted. \
+                 Then come back here and click \"I did it\". (This removes that one repost for real — it is already in your backup.)"
             }
             _ => "Perform this action once by hand in the browser window, then click \"I did it\".",
         }

@@ -10,7 +10,8 @@ A small desktop app (Rust, one window) that cleans up **your own** public TikTok
 - ✅ **Verify** — re-reads your list afterwards and offers "Retry failed"
 - 🚧 Save reposts to a collection first (milestone 2)
 - 🚧 Remove comments (milestone 3 — see [docs/COMMENTS.md](docs/COMMENTS.md) for what the web exposes)
-- 🔭 Later: likes & favorites, Firefox, CLI / scheduling
+- ✅ **Zen** and Firefox (WebDriver BiDi), plus Chrome, Brave, Edge, Chromium, Arc, Vivaldi
+- 🔭 Later: likes & favorites, CLI / scheduling
 
 ![Main window](docs/screenshots/main-window.png)
 
@@ -42,8 +43,9 @@ A small desktop app (Rust, one window) that cleans up **your own** public TikTok
 └────────────────────────────────────────────────────────────────┘
 ```
 
-1. **Browser.** The app finds Chrome, Brave, Edge, Chromium, Arc (macOS) or Vivaldi and starts it with a **separate profile**
-   (`--user-data-dir`) and a local debugging port. Chrome 136+ refuses remote debugging on your normal profile anyway,
+1. **Browser.** The app finds Zen, Firefox, Chrome, Brave, Edge, Chromium, Arc (macOS) or Vivaldi and starts it with a
+   **separate profile** and a local remote-control port (Zen/Firefox: WebDriver BiDi; the others: Chrome DevTools Protocol).
+   Zen/Firefox show a striped address bar / robot icon while under remote control — that's expected. Chrome 136+ refuses remote debugging on your normal profile anyway,
    and a separate profile keeps your everyday browsing untouched. You log in to TikTok there **once**; it stays logged in.
 2. **Learn by example.** There are no hard-coded TikTok URLs to go stale. You do each action **once by hand**
    (open your Reposts tab; un-repost one video). A small script inside the page ([`src/js/ttw.js`](src/js/ttw.js))
@@ -60,7 +62,7 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Option A — download (once releases exist)
 Grab the build for your system from the GitHub Actions artifacts / Releases page.
-You still need one of: Chrome, Brave, Edge, Chromium, Vivaldi (or Arc on macOS).
+You still need one of: Zen, Firefox, Chrome, Brave, Edge, Chromium, Vivaldi (or Arc on macOS).
 
 ### Option B — build from source
 

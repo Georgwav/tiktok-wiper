@@ -1,10 +1,13 @@
-//! Find installed Chromium-based browsers and launch one with a dedicated
-//! profile and remote debugging turned on.
+//! Find installed browsers and launch one with a dedicated profile and remote
+//! control turned on.
 //!
-//! Why a dedicated profile: Chrome 136+ refuses `--remote-debugging-port` on
-//! your normal profile. A separate `--user-data-dir` also keeps this tool away
-//! from your everyday browsing data. You log in to TikTok there once; the
-//! session is kept for next time.
+//! - Zen / Firefox: `--remote-debugging-port` + `--profile` → WebDriver BiDi.
+//! - Chrome, Brave, Edge, Chromium, Arc, Vivaldi: `--remote-debugging-port` +
+//!   `--user-data-dir` → Chrome DevTools Protocol.
+//!
+//! Why a dedicated profile: Chrome 136+ refuses remote debugging on your normal
+//! profile, and a separate profile keeps this tool away from your everyday
+//! browsing. You log in to TikTok there once; the session is kept for next time.
 
 use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
@@ -17,13 +20,24 @@ use std::time::{Duration, Instant};
 pub struct BrowserInfo {
     /// Display name, e.g. "Brave".
     pub name: String,
+    pub engine: Engine,
     /// Short id used for the profile folder, e.g. "brave".
     pub id: String,
     pub path: PathBuf,
 }
 
+/// How the app talks to the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// Chrome DevTools Protocol.
+    Chromium,
+    /// WebDriver BiDi (Zen, Firefox).
+    Firefox,
+}
+
 struct Candidate {
     name: &'static str,
+    engine: Engine,
     id: &'static str,
     #[allow(dead_code)]
     mac: &'static [&'static str],
@@ -35,7 +49,33 @@ struct Candidate {
 
 const CANDIDATES: &[Candidate] = &[
     Candidate {
+        name: "Zen",
+        engine: Engine::Firefox,
+        id: "zen",
+        mac: &[
+            "Zen.app/Contents/MacOS/zen",
+            "Zen Browser.app/Contents/MacOS/zen",
+        ],
+        linux: &[
+            "zen",
+            "zen-browser",
+            "/opt/zen-browser-bin/zen",
+            "/opt/zen-browser/zen",
+            "/opt/zen/zen",
+        ],
+        windows: &[r"Zen Browser\zen.exe", r"Zen\zen.exe"],
+    },
+    Candidate {
+        name: "Firefox",
+        engine: Engine::Firefox,
+        id: "firefox",
+        mac: &["Firefox.app/Contents/MacOS/firefox"],
+        linux: &["firefox", "firefox-developer-edition"],
+        windows: &[r"Mozilla Firefox\firefox.exe"],
+    },
+    Candidate {
         name: "Google Chrome",
+        engine: Engine::Chromium,
         id: "chrome",
         mac: &["Google Chrome.app/Contents/MacOS/Google Chrome"],
         linux: &["google-chrome-stable", "google-chrome"],
@@ -43,6 +83,7 @@ const CANDIDATES: &[Candidate] = &[
     },
     Candidate {
         name: "Brave",
+        engine: Engine::Chromium,
         id: "brave",
         mac: &["Brave Browser.app/Contents/MacOS/Brave Browser"],
         linux: &["brave", "brave-browser", "brave-browser-stable"],
@@ -50,6 +91,7 @@ const CANDIDATES: &[Candidate] = &[
     },
     Candidate {
         name: "Microsoft Edge",
+        engine: Engine::Chromium,
         id: "edge",
         mac: &["Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
         linux: &["microsoft-edge-stable", "microsoft-edge"],
@@ -57,6 +99,7 @@ const CANDIDATES: &[Candidate] = &[
     },
     Candidate {
         name: "Chromium",
+        engine: Engine::Chromium,
         id: "chromium",
         mac: &["Chromium.app/Contents/MacOS/Chromium"],
         linux: &["chromium", "chromium-browser"],
@@ -64,6 +107,7 @@ const CANDIDATES: &[Candidate] = &[
     },
     Candidate {
         name: "Arc",
+        engine: Engine::Chromium,
         id: "arc",
         mac: &["Arc.app/Contents/MacOS/Arc"],
         linux: &[],
@@ -71,6 +115,7 @@ const CANDIDATES: &[Candidate] = &[
     },
     Candidate {
         name: "Vivaldi",
+        engine: Engine::Chromium,
         id: "vivaldi",
         mac: &["Vivaldi.app/Contents/MacOS/Vivaldi"],
         linux: &["vivaldi-stable", "vivaldi"],
@@ -92,6 +137,7 @@ pub fn detect() -> Vec<BrowserInfo> {
         if let Some(path) = locate(c) {
             out.push(BrowserInfo {
                 name: c.name.to_string(),
+                engine: c.engine,
                 id: c.id.to_string(),
                 path,
             });
@@ -114,7 +160,13 @@ fn locate(c: &Candidate) -> Option<PathBuf> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn locate(c: &Candidate) -> Option<PathBuf> {
-    c.linux.iter().find_map(|exe| find_in_path(exe))
+    c.linux.iter().find_map(|exe| {
+        if exe.starts_with('/') {
+            Some(PathBuf::from(exe)).filter(|p| p.is_file())
+        } else {
+            find_in_path(exe)
+        }
+    })
 }
 
 #[cfg(windows)]
@@ -136,24 +188,92 @@ pub fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
+/// Extra launch settings, only used by the test harness.
+#[derive(Debug, Clone, Default)]
+pub struct LaunchOptions {
+    pub extra_args: Vec<String>,
+    /// Firefox/Zen preferences written to the profile's `user.js`.
+    pub extra_prefs: Vec<(String, String)>,
+    pub start_url: Option<String>,
+}
+
+/// Preferences for the dedicated Zen/Firefox profile: no first-run or
+/// default-browser nags. (`user.js` is re-applied at every start.)
+const FIREFOX_PREFS: &[(&str, &str)] = &[
+    ("browser.shell.checkDefaultBrowser", "false"),
+    ("browser.aboutwelcome.enabled", "false"),
+    ("datareporting.policy.dataSubmissionEnabled", "false"),
+    ("browser.startup.homepage_override.mstone", "\"ignore\""),
+    ("startup.homepage_welcome_url", "\"\""),
+    ("browser.tabs.warnOnClose", "false"),
+];
+
 /// Launch the browser with its own profile and the debugging port.
 /// The browser is NOT killed when the app exits, so your session survives.
 pub fn launch(b: &BrowserInfo, profile_root: &Path, port: u16) -> Result<Child> {
+    launch_with(b, profile_root, port, &LaunchOptions::default())
+}
+
+pub fn launch_with(
+    b: &BrowserInfo,
+    profile_root: &Path,
+    port: u16,
+    opts: &LaunchOptions,
+) -> Result<Child> {
     let profile = profile_root.join(&b.id);
     std::fs::create_dir_all(&profile).with_context(|| format!("creating {}", profile.display()))?;
-    let child = Command::new(&b.path)
-        .arg(format!("--remote-debugging-port={port}"))
-        .arg("--remote-debugging-address=127.0.0.1")
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("https://www.tiktok.com/")
+    let url = opts
+        .start_url
+        .clone()
+        .unwrap_or_else(|| "https://www.tiktok.com/".into());
+    let mut cmd = Command::new(&b.path);
+    match b.engine {
+        Engine::Chromium => {
+            cmd.arg(format!("--remote-debugging-port={port}"))
+                .arg("--remote-debugging-address=127.0.0.1")
+                .arg(format!("--user-data-dir={}", profile.display()))
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check");
+        }
+        Engine::Firefox => {
+            let mut js = String::from("// Written by TikTok Wiper for its own profile.\n");
+            for (k, v) in FIREFOX_PREFS {
+                js.push_str(&format!("user_pref(\"{k}\", {v});\n"));
+            }
+            for (k, v) in &opts.extra_prefs {
+                js.push_str(&format!("user_pref(\"{k}\", {v});\n"));
+            }
+            std::fs::write(profile.join("user.js"), js)?;
+            // --new-instance: never hand over to your everyday Zen window.
+            cmd.arg("--remote-debugging-port")
+                .arg(port.to_string())
+                .arg("--profile")
+                .arg(&profile)
+                .arg("--new-instance");
+        }
+    }
+    cmd.args(&opts.extra_args)
+        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("starting {}", b.path.display()))?;
-    Ok(child)
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .with_context(|| format!("starting {}", b.path.display()))
+}
+
+/// Wait until something listens on the port (Zen/Firefox).
+pub fn wait_for_port(port: u16, timeout: Duration) -> Result<()> {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if port_open(port) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    bail!(
+        "the browser did not open its remote-control port {port}. If it was already open \
+         with this profile, close all its windows and press Launch again."
+    )
 }
 
 /// Minimal HTTP GET to 127.0.0.1 (avoids any system proxy settings).

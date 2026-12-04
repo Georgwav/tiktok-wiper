@@ -27,6 +27,6 @@
 
 ## Later
 - [ ] Likes, favorites (same engine; `ActionKind::Unlike` / `Unfavorite` already exist)
-- [ ] Firefox via WebDriver BiDi (new `TikTokPage` implementation)
+- [x] Zen / Firefox via WebDriver BiDi (`page_bidi.rs`)
 - [ ] CLI mode / scheduling (drive `worker::Cmd` without the window)
 - [ ] Signed/notarized macOS release, AUR package
