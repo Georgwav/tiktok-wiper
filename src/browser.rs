@@ -123,6 +123,8 @@ const CANDIDATES: &[Candidate] = &[
     },
 ];
 
+// macOS finds browsers in /Applications and never searches PATH.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn find_in_path(exe: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
