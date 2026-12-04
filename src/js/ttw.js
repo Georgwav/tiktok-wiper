@@ -1,0 +1,240 @@
+// TikTok Wiper — in-page bridge.
+//
+// Injected by the desktop app over the Chrome DevTools Protocol, both via
+// Page.addScriptToEvaluateOnNewDocument (so it runs before TikTok's own JS on
+// every navigation) and via Runtime.evaluate (for the page that is already open).
+//
+// What it does:
+//   1. Wraps window.fetch and XMLHttpRequest so every request to TikTok's own
+//      servers is recorded (method, URL, headers, body, status, response preview).
+//      This is how the app "learns by example": you perform an action once by
+//      hand, the app looks at the request your click produced and replays it.
+//   2. Exposes a tiny API on window.__TTW that the Rust side calls with
+//      Runtime.evaluate. Requests are always sent FROM THE PAGE, through
+//      window.fetch / XMLHttpRequest, so TikTok's own SDK signs them
+//      (X-Bogus, X-Gnarly, msToken, csrf) exactly like a normal click would.
+//
+// Nothing here talks to any server other than the one the page itself uses.
+// No passwords, no cookies leave the browser.
+(() => {
+  'use strict';
+  if (window.__TTW && window.__TTW.version) return;
+
+  const VERSION = 1;
+  const MAX_CAPTURES = 500;
+  const PREVIEW_CHARS = 4000;
+
+  // Requests we never care about (telemetry, media, static files).
+  const NOISE = /(\/log\/|\/monitor|\/web\/report|slardar|\/collect\b|\/v1\/list\b|mssdk|mcs\.|mon\.|webcast\/|\.(png|jpe?g|webp|gif|svg|css|js|mjs|woff2?|ttf|mp4|m3u8|ts|ico)(\?|$))/i;
+  const TIKTOK_HOST = /(^|\.)(tiktok\.com|tiktokv\.com|tiktokw\.us|tiktokv\.us|tiktokv\.eu)$/i;
+
+  const state = { seq: 0, captures: [] };
+
+  const nativeFetch = window.fetch;
+  const XHR = XMLHttpRequest.prototype;
+  const nativeOpen = XHR.open;
+  const nativeSend = XHR.send;
+  const nativeSetHeader = XHR.setRequestHeader;
+
+  function absUrl(u) {
+    try { return new URL(String(u), location.href).href; } catch (_) { return String(u); }
+  }
+
+  function interesting(url) {
+    try {
+      const u = new URL(url, location.href);
+      if (!TIKTOK_HOST.test(u.hostname)) return false;
+      return !NOISE.test(u.pathname + u.search);
+    } catch (_) { return false; }
+  }
+
+  function bodyToString(b) {
+    if (b == null) return null;
+    if (typeof b === 'string') return b;
+    try {
+      if (b instanceof URLSearchParams) return b.toString();
+      if (typeof FormData !== 'undefined' && b instanceof FormData) {
+        const p = new URLSearchParams();
+        for (const [k, v] of b.entries()) if (typeof v === 'string') p.append(k, v);
+        return p.toString();
+      }
+      if (b instanceof ArrayBuffer || ArrayBuffer.isView(b)) return new TextDecoder().decode(b);
+      if (typeof Blob !== 'undefined' && b instanceof Blob) return '[blob body]';
+    } catch (_) { /* fall through */ }
+    return '[unsupported body]';
+  }
+
+  function headersToObject(h) {
+    const out = {};
+    if (!h) return out;
+    try {
+      if (typeof Headers !== 'undefined' && h instanceof Headers) {
+        h.forEach((v, k) => { out[k.toLowerCase()] = v; });
+      } else if (Array.isArray(h)) {
+        for (const [k, v] of h) out[String(k).toLowerCase()] = String(v);
+      } else if (typeof h === 'object') {
+        for (const k of Object.keys(h)) out[k.toLowerCase()] = String(h[k]);
+      }
+    } catch (_) { /* ignore */ }
+    return out;
+  }
+
+  function push(entry) {
+    entry.seq = ++state.seq;
+    entry.ts = Date.now();
+    entry.page_url = location.href;
+    state.captures.push(entry);
+    if (state.captures.length > MAX_CAPTURES) state.captures.splice(0, state.captures.length - MAX_CAPTURES);
+    return entry;
+  }
+
+  // ---- fetch hook -------------------------------------------------------
+  window.fetch = function (input, init) {
+    let url, method, headers, body, bodyPromise = null;
+    try {
+      const isReq = typeof Request !== 'undefined' && input instanceof Request;
+      url = absUrl(isReq ? input.url : input);
+      method = ((init && init.method) || (isReq ? input.method : 'GET') || 'GET').toUpperCase();
+      headers = Object.assign({}, isReq ? headersToObject(input.headers) : {}, headersToObject(init && init.headers));
+      body = bodyToString(init && init.body);
+      if (body == null && isReq && method !== 'GET' && method !== 'HEAD') {
+        bodyPromise = input.clone().text().catch(() => null);
+      }
+    } catch (_) { url = null; }
+
+    const p = nativeFetch.apply(this, arguments);
+    if (!url || !interesting(url)) return p;
+
+    const entry = push({ transport: 'fetch', method, url, headers, body, status: null, response_preview: null });
+    if (bodyPromise) bodyPromise.then((t) => { entry.body = t; });
+    p.then((res) => {
+      entry.status = res.status;
+      res.clone().text().then((t) => { entry.response_preview = t.slice(0, PREVIEW_CHARS); }).catch(() => {});
+    }).catch((e) => { entry.status = 0; entry.response_preview = 'network error: ' + e; });
+    return p;
+  };
+
+  // ---- XMLHttpRequest hook ---------------------------------------------
+  XHR.open = function (method, url) {
+    try { this.__ttw = { method: String(method || 'GET').toUpperCase(), url: absUrl(url), headers: {} }; } catch (_) { /* ignore */ }
+    return nativeOpen.apply(this, arguments);
+  };
+  XHR.setRequestHeader = function (k, v) {
+    try { if (this.__ttw) this.__ttw.headers[String(k).toLowerCase()] = String(v); } catch (_) { /* ignore */ }
+    return nativeSetHeader.apply(this, arguments);
+  };
+  XHR.send = function (body) {
+    try {
+      const m = this.__ttw;
+      if (m && interesting(m.url)) {
+        const entry = push({ transport: 'xhr', method: m.method, url: m.url, headers: m.headers, body: bodyToString(body), status: null, response_preview: null });
+        this.addEventListener('loadend', () => {
+          entry.status = this.status;
+          try {
+            const rt = this.responseType;
+            const text = (rt === '' || rt === 'text') ? this.responseText : (rt === 'json' ? JSON.stringify(this.response) : '[' + rt + ' response]');
+            entry.response_preview = String(text || '').slice(0, PREVIEW_CHARS);
+          } catch (_) { /* ignore */ }
+        });
+      }
+    } catch (_) { /* ignore */ }
+    return nativeSend.apply(this, arguments);
+  };
+
+  // ---- helpers ----------------------------------------------------------
+  function cookie(name) {
+    let all = '';
+    try { all = document.cookie; } catch (_) { return null; }
+    const m = all.match(new RegExp('(?:^|; )' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '=([^;]*)'));
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+
+  function captchaVisible() {
+    const sel = [
+      '#captcha_container', '#captcha-verify-container-main-page', '.captcha_verify_container',
+      '.captcha-verify-container', '[class*="captcha_verify"]', '[id*="captcha-verify"]',
+      '[class*="CaptchaContainer"]', 'iframe[src*="verify"]'
+    ].join(',');
+    const el = document.querySelector(sel);
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  async function whoami() {
+    // 1) Server-rendered app context (present on most full page loads).
+    try {
+      const el = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+      if (el) {
+        const d = JSON.parse(el.textContent);
+        const u = d && d.__DEFAULT_SCOPE__ && d.__DEFAULT_SCOPE__['webapp.app-context'] && d.__DEFAULT_SCOPE__['webapp.app-context'].user;
+        if (u && u.uniqueId) {
+          return { logged_in: true, unique_id: u.uniqueId, sec_uid: u.secUid || null, nickname: u.nickName || u.nickname || null, source: 'rehydration' };
+        }
+      }
+    } catch (_) { /* try next */ }
+    // 2) Account info endpoint (same one the web app uses).
+    try {
+      const r = await nativeFetch.call(window, '/passport/web/account/info/?aid=1988', { credentials: 'include' });
+      const j = await r.json();
+      const d = j && j.data;
+      if (d && (d.username || d.user_id_str)) {
+        return { logged_in: true, unique_id: d.username || null, sec_uid: d.sec_user_id || null, nickname: d.screen_name || null, source: 'passport' };
+      }
+    } catch (_) { /* try next */ }
+    // 3) Profile link in the navigation bar.
+    try {
+      const a = document.querySelector('a[data-e2e="nav-profile"]');
+      const m = a && a.getAttribute('href') && a.getAttribute('href').match(/\/@([^/?#]+)/);
+      if (m) return { logged_in: true, unique_id: decodeURIComponent(m[1]), sec_uid: null, nickname: null, source: 'dom' };
+    } catch (_) { /* ignore */ }
+    return { logged_in: false, unique_id: null, sec_uid: null, nickname: null, source: 'none' };
+  }
+
+  // Send a request from page context. `req` = {transport, method, url, headers, body, max_text}.
+  // Signature params were stripped by the app; TikTok's SDK (which wraps
+  // fetch/XHR) adds fresh ones while the request goes out.
+  async function send(req) {
+    try { return await sendInner(req); } catch (e) { return { status: 0, text: '', error: 'page error: ' + e }; }
+  }
+
+  async function sendInner(req) {
+    const url = new URL(req.url, location.href);
+    const ms = cookie('msToken');
+    if (ms && url.searchParams.has('msToken')) url.searchParams.set('msToken', ms);
+    const headers = Object.assign({}, req.headers || {});
+    const csrf = cookie('tt_csrf_token');
+    if (csrf && Object.prototype.hasOwnProperty.call(headers, 'tt-csrf-token')) headers['tt-csrf-token'] = csrf;
+    const max = req.max_text || 20000;
+    const method = (req.method || 'GET').toUpperCase();
+    const body = (method === 'GET' || method === 'HEAD') ? undefined : (req.body == null ? undefined : req.body);
+
+    if (req.transport === 'xhr') {
+      return await new Promise((resolve) => {
+        const x = new XMLHttpRequest();
+        x.open(method, url.href, true);
+        x.withCredentials = true;
+        for (const k of Object.keys(headers)) { try { x.setRequestHeader(k, headers[k]); } catch (_) { /* forbidden header */ } }
+        x.onloadend = () => resolve({ status: x.status, text: String(x.responseText || '').slice(0, max), error: x.status === 0 ? 'network error' : null });
+        x.send(body);
+      });
+    }
+    try {
+      const res = await window.fetch(url.href, { method, headers, body, credentials: 'include' });
+      const text = await res.text();
+      return { status: res.status, text: text.slice(0, max), error: null };
+    } catch (e) {
+      return { status: 0, text: '', error: String(e) };
+    }
+  }
+
+  window.__TTW = Object.freeze({
+    version: VERSION,
+    seq: () => state.seq,
+    since: (seq) => state.captures.filter((c) => c.seq > seq),
+    whoami,
+    send,
+    captcha: captchaVisible,
+    location: () => location.href,
+  });
+})();

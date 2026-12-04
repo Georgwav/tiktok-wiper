@@ -1,0 +1,21 @@
+# Build output
+/target
+
+# Personal data — never commit these
+tiktok-wiper-profile/
+tiktok-wiper-data/
+state.json
+state.json.tmp
+*.corrupt-*.json
+backups/
+logs/
+*.log
+
+# Fake-server test certificates
+dev/fake_tiktok/*.pem
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
