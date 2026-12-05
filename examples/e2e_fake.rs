@@ -235,6 +235,7 @@ fn main() {
     h.ctrl.send(Control::Run).unwrap();
     h.cmd
         .send(Cmd::Run(RunRequest {
+            action: ActionKind::RemoveRepost,
             selection: keep2.clone(),
             dry_run: true,
             concurrency: 1,
@@ -250,6 +251,7 @@ fn main() {
     println!("== real run: oldest first, keep latest 2");
     h.cmd
         .send(Cmd::Run(RunRequest {
+            action: ActionKind::RemoveRepost,
             selection: keep2,
             dry_run: false,
             concurrency: 2,
@@ -286,17 +288,129 @@ fn main() {
     );
 
     println!("== verify");
-    h.cmd.send(Cmd::Verify).unwrap();
+    h.cmd.send(Cmd::Verify(ActionKind::RemoveRepost)).unwrap();
     let evs = wait_for(&h, "verified", |e| matches!(e, Ev::Verified { .. }));
     let Some(Ev::Verified {
         still_there,
         list_size,
+        ..
     }) = evs.last()
     else {
         unreachable!()
     };
     assert!(still_there.is_empty());
     assert_eq!(*list_size, 2, "only the 2 newest are left");
+    // ---------------------------------------------------------------- comments
+    println!("== teach comments list (user opens a video)");
+    h.cmd
+        .send(Cmd::StartLearn(ActionKind::ListComments))
+        .unwrap();
+    wait_for(&h, "learn start", |e| matches!(e, Ev::LearnStarted(_)));
+    user("openVideo('7350000000000000001')");
+    h.cmd
+        .send(Cmd::FinishLearn(ActionKind::ListComments))
+        .unwrap();
+    let c = candidates(&wait_for(&h, "candidates", |e| {
+        matches!(e, Ev::LearnCandidates(..))
+    }));
+    println!("  best: {} {}", c[0].captured.method, c[0].captured.url);
+    h.cmd
+        .send(Cmd::SaveTemplate {
+            action: ActionKind::ListComments,
+            captured: c[0].captured.clone(),
+            item_id: None,
+        })
+        .unwrap();
+    wait_for(&h, "saved", |e| matches!(e, Ev::TemplateSaved(_)));
+    let t = store.lock().unwrap().data.templates[&ActionKind::ListComments].clone();
+    println!("  template: {}", t.url);
+    assert!(t.url.contains("{{VIDEO_ID}}"));
+
+    println!("== find my comments on 3 videos");
+    h.ctrl.send(Control::Run).unwrap();
+    h.cmd
+        .send(Cmd::ScanComments(worker::ScanRequest {
+            videos: (1..=3).map(|i| format!("735000000000000000{i}")).collect(),
+            max_pages_per_video: 30,
+            ..Default::default()
+        }))
+        .unwrap();
+    wait_for(&h, "comments backup", |e| matches!(e, Ev::Backup(..)));
+    let found: Vec<String> = store.lock().unwrap().data.last_list[&ActionKind::ListComments]
+        .iter()
+        .map(|i| i.id.clone())
+        .collect();
+    println!("  found: {found:?}");
+    assert_eq!(
+        found.len(),
+        4,
+        "2 on V1 (one on page 2), 1 inline reply on V2, 1 on V3"
+    );
+
+    println!("== teach delete comment (user deletes the one on V3)");
+    h.cmd
+        .send(Cmd::StartLearn(ActionKind::DeleteComment))
+        .unwrap();
+    wait_for(&h, "learn start", |e| matches!(e, Ev::LearnStarted(_)));
+    user("deleteComment('7600000000000000031', '7350000000000000003')");
+    h.cmd
+        .send(Cmd::FinishLearn(ActionKind::DeleteComment))
+        .unwrap();
+    let c = candidates(&wait_for(&h, "candidates", |e| {
+        matches!(e, Ev::LearnCandidates(..))
+    }));
+    println!(
+        "  best: {} {} ids={:?}",
+        c[0].captured.method, c[0].captured.url, c[0].ids
+    );
+    assert_eq!(c[0].ids[0], "7600000000000000031");
+    h.cmd
+        .send(Cmd::SaveTemplate {
+            action: ActionKind::DeleteComment,
+            captured: c[0].captured.clone(),
+            item_id: Some(c[0].ids[0].clone()),
+        })
+        .unwrap();
+    wait_for(&h, "saved", |e| matches!(e, Ev::TemplateSaved(_)));
+    let t = store.lock().unwrap().data.templates[&ActionKind::DeleteComment].clone();
+    println!("  template: {} body={:?}", t.url, t.body);
+    assert!(t.url.contains("{{VIDEO_ID}}") && !t.url.contains("X-Bogus"));
+
+    println!("== real run: delete all remaining comments, oldest first");
+    h.cmd
+        .send(Cmd::Run(RunRequest {
+            action: ActionKind::DeleteComment,
+            selection: Selection::default(),
+            dry_run: false,
+            concurrency: 2,
+            delay_ms: 100,
+            confirmed_max: 10,
+            only_ids: None,
+        }))
+        .unwrap();
+    let evs = wait_for(&h, "finished", |e| {
+        matches!(e, Ev::Run(RunEvent::Finished(_)))
+    });
+    let Some(Ev::Run(RunEvent::Finished(s))) = evs.last() else {
+        unreachable!()
+    };
+    println!("  summary: {s:?}");
+    assert_eq!((s.ok, s.failed), (3, 0));
+
+    println!("== verify comments");
+    h.cmd.send(Cmd::Verify(ActionKind::DeleteComment)).unwrap();
+    let evs = wait_for(&h, "verified", |e| matches!(e, Ev::Verified { .. }));
+    let Some(Ev::Verified {
+        still_there,
+        list_size,
+        ..
+    }) = evs.last()
+    else {
+        unreachable!()
+    };
+    assert!(still_there.is_empty(), "still there: {still_there:?}");
+    assert_eq!(*list_size, 0, "none of my comments left");
+
     let backups = std::fs::read_dir(paths.backups()).unwrap().count();
     println!("== OK ({kind}). backups written: {backups} files");
     let _ = child.kill();

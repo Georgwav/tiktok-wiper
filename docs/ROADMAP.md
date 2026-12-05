@@ -23,7 +23,11 @@
 - [ ] Option: exclude those from removal (feeds the exclude list automatically)
 
 ## Milestone 3 — comments
-- [ ] See [COMMENTS.md](COMMENTS.md)
+- [x] Teach "Comments list" (video id is a second placeholder) and "Delete comment" (comment id + video id)
+- [x] Find my comments: pasted links, dropped data export (only its comments section), reposts backups; resumable
+- [x] Backup, dry run, order/range, resume, verify — same engine as reposts
+- [ ] Replies under other people's comments that TikTok does not show inline
+- [ ] Check against a real account (endpoint names may differ — learning by example covers that)
 
 ## Later
 - [ ] Likes, favorites (same engine; `ActionKind::Unlike` / `Unfavorite` already exist)

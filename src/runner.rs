@@ -198,7 +198,7 @@ pub async fn run(
             }
             first = false;
             let item = queue.pop_front().expect("checked non-empty");
-            let req = template.prepare(&item.id);
+            let req = template.prepare_item(&item);
             let p = page.clone();
             inflight.spawn(async move {
                 let outcome = match p.send(&req).await {
@@ -441,6 +441,7 @@ mod tests {
             url: String::new(),
             position: pos,
             create_time: None,
+            parent_id: None,
         }
     }
 

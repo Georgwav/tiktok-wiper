@@ -91,3 +91,14 @@ Only after this works do we run the big one (all ~2,000) and build collections +
 | `problems in a row — stopping` | TikTok is slowing you down. Wait 30–60 min, press Start again. It continues where it stopped. |
 | Every item says `FAILED` | Press **Re-teach "Remove repost"**, try N = 1 again, then send me the log |
 | The app crashed or you closed it | Just start it again. Progress is saved after every single item. |
+
+## Comments (Comments tab)
+
+1. Steps 1–2 as above (browser + login).
+2. **3 · Teach "Comments list"**: press Teach, open any video in the browser window so its comments load, press "I did it", Save.
+   The log should say `test read OK: N comment(s) on the first page`.
+3. **4 · Find your comments**: paste 2–3 links of videos where you know you commented, press "Find my comments + write backup".
+   The log lists each video where it found comments of yours.
+4. **5 · Teach "Delete comment"**: delete ONE of those comments by hand in the browser, press "I did it". The suggested
+   id should be the comment's id (not the video's). Save.
+5. **6 · Delete comments**: dry run first, then a small real run (e.g. "only the first N", N = 2), then Verify.

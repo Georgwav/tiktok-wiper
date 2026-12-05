@@ -58,6 +58,15 @@ impl ActionKind {
                  not one of the newest you want to keep). Click the Repost button on that video so it is no longer reposted. \
                  Then come back here and click \"I did it\". (This removes that one repost for real — it is already in your backup.)"
             }
+            ActionKind::ListComments => {
+                "In the browser window: open any video that has comments (for example one you commented on) and open its \
+                 comments so they load. Then come back here and click \"I did it\"."
+            }
+            ActionKind::DeleteComment => {
+                "In the browser window: open a video where you left a comment you want gone, find YOUR comment, \
+                 open its menu (… or long-press) and choose Delete. Then come back here and click \"I did it\". \
+                 (This deletes that one comment for real — it is already in your backup if the scan found it.)"
+            }
             _ => "Perform this action once by hand in the browser window, then click \"I did it\".",
         }
     }
@@ -125,8 +134,9 @@ pub struct WhoAmI {
     pub source: String,
 }
 
-/// One entry of a list (a repost; later also comments, likes …).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One entry of a list: a repost (id = video id) or one of your comments
+/// (id = comment id, `parent_id` = video id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Item {
     pub id: String,
     pub author: String,
@@ -137,4 +147,7 @@ pub struct Item {
     /// Unix seconds. For reposts this is the VIDEO's upload time; TikTok's web
     /// list does not say when you reposted it.
     pub create_time: Option<i64>,
+    /// For comments: the video the comment is on. `None` for reposts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }

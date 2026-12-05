@@ -9,7 +9,7 @@ A small desktop app (Rust, one window) that cleans up **your own** public TikTok
 - ✅ **Adaptive speed** — goes fast, slows down by itself when TikTok pushes back, stops before it gets dangerous
 - ✅ **Verify** — re-reads your list afterwards and offers "Retry failed"
 - 🚧 Save reposts to a collection first (milestone 2)
-- 🚧 Remove comments (milestone 3 — see [docs/COMMENTS.md](docs/COMMENTS.md) for what the web exposes)
+- ✅ Remove comments: find your comments on the videos you name (pasted links, your TikTok data export, or every video from your reposts backups), back them up, delete them ([docs/COMMENTS.md](docs/COMMENTS.md))
 - ✅ **Zen** and Firefox (WebDriver BiDi), plus Chrome, Brave, Edge, Chromium, Arc, Vivaldi
 - 🔭 Later: likes & favorites, CLI / scheduling
 

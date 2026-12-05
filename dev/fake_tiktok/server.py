@@ -4,6 +4,15 @@ CONTROL_PORT = 8081
 ACTIONS = queue.Queue()
 ITEMS = [str(7300000000000000000 + i) for i in range(1, 8)]  # 7 reposts, newest first
 LOG = []
+# Comments on 3 videos. 4 of them are by "testuser" (the fake logged-in user):
+# two on V1 (one on page 2), one reply shown inline on V2, one on V3.
+def C(cid, user, t, replies=None):
+    return {"cid": cid, "text": "comment " + cid[-2:], "create_time": t, "user": {"unique_id": user, "sec_uid": "SEC123" if user == "testuser" else "X" + user}, "reply_comment": replies}
+COMMENTS = {
+  "7350000000000000001": [C("76000000000000000" + str(10 + i), "testuser" if i in (2, 6) else "someone" + str(i), 1700000000 + i * 100) for i in range(7)],
+  "7350000000000000002": [C("7600000000000000020", "other", 1700000250, [C("7600000000000000021", "testuser", 1700000300)]), C("7600000000000000022", "other2", 1700000350)],
+  "7350000000000000003": [C("7600000000000000031", "testuser", 1700000400)],
+}
 PAGE = """<!doctype html><html><body>
 <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
 {"__DEFAULT_SCOPE__":{"webapp.app-context":{"user":{"uniqueId":"testuser","secUid":"SEC123","nickName":"Test"}}}}
@@ -18,6 +27,11 @@ async function loadReposts() { await fetch('/api/repost/item_list/?secUid=SEC123
 if (location.search.includes('tab=reposts')) setTimeout(loadReposts, 300);
 // The test harness plays the user by pushing JS through this event stream.
 new EventSource('/__events').onmessage = (e) => { try { eval(e.data); } catch (err) { console.error(err); } };
+// Opening a video is a full page load; its comments load right after.
+function openVideo(id) { location.href = '/@creator/video/' + id; }
+const vm = location.pathname.match(/\/video\/(\d+)/);
+if (vm) setTimeout(() => fetch('/api/comment/list/?aweme_id=' + vm[1] + '&count=3&cursor=0&aid=1988'), 300);
+async function deleteComment(cid, vid) { history.pushState({}, '', '/@creator/video/' + vid); await fetch('/api/comment/delete/?aweme_id=' + vid + '&aid=1988', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:'cid=' + cid + '&aweme_id=' + vid}); }
 async function unrepost(id) { history.pushState({}, '', '/@someone/video/' + id); await fetch('/tiktok/v1/upvote/delete?item_id=' + id + '&aid=1988', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded','tt-csrf-token':'x'}, body:'item_id=' + id}); }
 </script></body></html>"""
 class H(http.server.BaseHTTPRequestHandler):
@@ -31,6 +45,11 @@ class H(http.server.BaseHTTPRequestHandler):
             cur = int(q.get('cursor',['0'])[0]); n = int(q.get('count',['3'])[0])
             page = ITEMS[cur:cur+n]
             self.send_json({"statusCode":0 if signed else 10000, "itemList":[{"id":i,"desc":"video "+i[-2:],"createTime":1700000000-int(i[-2:])*86400,"author":{"uniqueId":"creator"+i[-1]}} for i in page], "cursor":str(cur+n), "hasMore": cur+n < len(ITEMS)})
+        elif u.path.startswith('/api/comment/list'):
+            LOG.append(('COMMENTS', self.path)); signed = 'X-Bogus' in q
+            vid = q.get('aweme_id',[''])[0]; cur = int(q.get('cursor',['0'])[0]); n = int(q.get('count',['20'])[0])
+            allc = COMMENTS.get(vid, []); page = allc[cur:cur+n]
+            self.send_json({"status_code":0 if signed else 10000, "comments": page or None, "cursor": cur+n, "has_more": 1 if cur+n < len(allc) else 0, "total": len(allc)})
         elif u.path == '/__events':
             self.send_response(200); self.send_header('content-type','text/event-stream'); self.send_header('cache-control','no-cache'); self.end_headers()
             try:
@@ -51,6 +70,15 @@ class H(http.server.BaseHTTPRequestHandler):
             iid = q.get('item_id',[''])[0]
             if 'X-Bogus' not in q: return self.send_json({"status_code":8,"status_msg":"unsigned"})
             if iid in ITEMS: ITEMS.remove(iid)
+            self.send_json({"status_code":0})
+        elif u.path.startswith('/api/comment/delete'):
+            LOG.append(('DEL_COMMENT', self.path, body))
+            if 'X-Bogus' not in q: return self.send_json({"status_code":8,"status_msg":"unsigned"})
+            b = urllib.parse.parse_qs(body); cid = b.get('cid',[''])[0]; vid = q.get('aweme_id',[''])[0]
+            lst = COMMENTS.get(vid, [])
+            lst[:] = [c for c in lst if c['cid'] != cid]
+            for c in lst:
+                if c.get('reply_comment'): c['reply_comment'] = [r for r in c['reply_comment'] if r['cid'] != cid]
             self.send_json({"status_code":0})
         else: self.send_json({"status_code":0})
 class Control(http.server.BaseHTTPRequestHandler):
