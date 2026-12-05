@@ -4,7 +4,7 @@
 //! replace the item id with a placeholder, strip the signature parameters
 //! (the page's own SDK adds fresh ones on replay) and store the result.
 
-use crate::model::{ActionKind, Captured, PreparedRequest};
+use crate::model::{ActionKind, Captured, Item, PreparedRequest};
 use anyhow::{Result, bail};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 pub const ID_PLACEHOLDER: &str = "{{ITEM_ID}}";
+/// Comments: the video the comment is on.
+pub const VIDEO_PLACEHOLDER: &str = "{{VIDEO_ID}}";
 
 /// Query parameters that are signatures. They are removed before replay so the
 /// page's own JS signs the request again.
@@ -115,6 +117,18 @@ pub fn templatize(action: ActionKind, c: &Captured, item_id: &str) -> Result<Req
             "the id {item_id} does not appear in this request — pick another request or another id"
         );
     }
+    // A comment is deleted "on a video": that id changes per comment too.
+    let (url, body) = if action == ActionKind::DeleteComment {
+        match video_id_in(c, Some(item_id)) {
+            Some(v) => {
+                let (u, _) = replace_id(&url, &v, VIDEO_PLACEHOLDER);
+                (u, body.map(|b| replace_id(&b, &v, VIDEO_PLACEHOLDER).0))
+            }
+            None => (url, body),
+        }
+    } else {
+        (url, body)
+    };
     Ok(RequestTemplate {
         action,
         transport: c.transport.clone(),
@@ -141,20 +155,61 @@ pub fn templatize_list(action: ActionKind, c: &Captured) -> RequestTemplate {
     }
 }
 
+/// Build the template for a video's comment list: like a list template, but
+/// the video id becomes `{{VIDEO_ID}}`.
+pub fn templatize_comment_list(c: &Captured) -> Result<RequestTemplate> {
+    let Some(video) = video_id_in(c, None) else {
+        bail!("this request does not name a video — open a video's comments and teach again");
+    };
+    let mut t = templatize_list(ActionKind::ListComments, c);
+    t.url = replace_id(&t.url, &video, VIDEO_PLACEHOLDER).0;
+    t.body = t.body.map(|b| replace_id(&b, &video, VIDEO_PLACEHOLDER).0);
+    if !t.url.contains(VIDEO_PLACEHOLDER)
+        && !t.body.as_deref().unwrap_or("").contains(VIDEO_PLACEHOLDER)
+    {
+        bail!("the video id {video} does not appear in this request — pick another request");
+    }
+    t.example_id = Some(video);
+    Ok(t)
+}
+
 impl RequestTemplate {
     /// Fill in the item id.
     pub fn prepare(&self, item_id: &str) -> PreparedRequest {
+        self.fill(item_id, None)
+    }
+
+    /// Fill in the item id and, for comments, the video id.
+    pub fn prepare_item(&self, item: &Item) -> PreparedRequest {
+        self.fill(&item.id, item.parent_id.as_deref())
+    }
+
+    fn fill(&self, item_id: &str, video_id: Option<&str>) -> PreparedRequest {
+        let f = |s: &str| {
+            let s = s.replace(ID_PLACEHOLDER, item_id);
+            match video_id {
+                Some(v) => s.replace(VIDEO_PLACEHOLDER, v),
+                None => s,
+            }
+        };
         PreparedRequest {
             transport: self.transport.clone(),
             method: self.method.clone(),
-            url: self.url.replace(ID_PLACEHOLDER, item_id),
+            url: f(&self.url),
             headers: self.headers.clone(),
-            body: self
-                .body
-                .as_ref()
-                .map(|b| b.replace(ID_PLACEHOLDER, item_id)),
+            body: self.body.as_deref().map(f),
             max_text: 20_000,
         }
+    }
+
+    /// For the comment-list template: one page of one video's comments.
+    pub fn prepare_comments_page(&self, video_id: &str, cursor: &str) -> PreparedRequest {
+        let mut p = self.prepare_page(cursor, None);
+        p.url = p.url.replace(VIDEO_PLACEHOLDER, video_id);
+        // `prepare_page` re-encodes the query: the braces may now be escaped.
+        p.url = p.url.replace("%7B%7BVIDEO_ID%7D%7D", video_id);
+        p.body = p.body.map(|b| b.replace(VIDEO_PLACEHOLDER, video_id));
+        p
     }
 
     /// For list templates: set `cursor` and `count` query parameters.
@@ -196,6 +251,81 @@ static LONG_NUMBER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^\d])(\d{15,25})(?:[^\d]|$)").unwrap());
 static ID_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(item|aweme|video|object|group)_?id").unwrap());
+static COMMENT_KEY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(cid|comment_?id|reply_?id)$").unwrap());
+
+/// `key=value` / JSON pairs of the URL query and the body.
+fn params(c: &Captured) -> Vec<(String, String)> {
+    let mut out = vec![];
+    if let Ok(u) = url::Url::parse(&c.url) {
+        out.extend(
+            u.query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned())),
+        );
+    }
+    if let Some(b) = &c.body {
+        if let Ok(serde_json::Value::Object(m)) = serde_json::from_str::<serde_json::Value>(b) {
+            for (k, v) in m {
+                match v {
+                    serde_json::Value::String(s) => out.push((k, s)),
+                    serde_json::Value::Number(n) => out.push((k, n.to_string())),
+                    _ => {}
+                }
+            }
+        } else {
+            out.extend(
+                url::form_urlencoded::parse(b.as_bytes())
+                    .map(|(k, v)| (k.into_owned(), v.into_owned())),
+            );
+        }
+    }
+    out
+}
+
+fn is_long_number(v: &str) -> bool {
+    v.len() >= 8 && v.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The video a request is about (not `except`, which is e.g. the comment id).
+pub fn video_id_in(c: &Captured, except: Option<&str>) -> Option<String> {
+    let mentioned = |id: &str| {
+        Some(id) != except
+            && (replace_id(&c.url, id, "").1 > 0
+                || replace_id(c.body.as_deref().unwrap_or(""), id, "").1 > 0)
+    };
+    if let Some(m) = VIDEO_IN_URL.captures(&c.page_url)
+        && mentioned(&m[1])
+    {
+        return Some(m[1].to_string());
+    }
+    params(c)
+        .into_iter()
+        .find(|(k, v)| ID_KEY.is_match(k) && is_long_number(v) && mentioned(v))
+        .map(|(_, v)| v)
+}
+
+/// Ids that probably identify the item acted on, best first, for `action`.
+/// For comments the comment id (`cid`) comes first, not the video.
+pub fn id_candidates_for(action: ActionKind, c: &Captured) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    if action == ActionKind::DeleteComment {
+        for (k, v) in params(c) {
+            if COMMENT_KEY.is_match(&k) && is_long_number(&v) && !out.contains(&v) {
+                out.push(v);
+            }
+        }
+        let video = video_id_in(c, out.first().map(String::as_str));
+        for id in id_candidates(c) {
+            if !out.contains(&id) && Some(&id) != video.as_ref() {
+                out.push(id);
+            }
+        }
+        // The video id last: it is almost never the right answer here.
+        out.extend(video);
+        return out;
+    }
+    id_candidates(c)
+}
 
 /// Ids that probably identify the item the user acted on, best first.
 pub fn id_candidates(c: &Captured) -> Vec<String> {
@@ -269,6 +399,9 @@ pub fn score(action: ActionKind, c: &Captured) -> i32 {
             }
             if url.contains("repost") {
                 s += 20;
+            } else {
+                // Other feeds also return "itemList" (e.g. notifications).
+                s -= 10;
             }
             if url.contains("item_list") {
                 s += 10;
@@ -446,6 +579,70 @@ mod tests {
         ];
         let r = rank(ActionKind::RemoveRepost, &caps);
         assert!(r[0].1.url.contains("upvote/delete"));
+    }
+
+    const VID: &str = "7300000000000000009";
+    const CID: &str = "7400000000000000123";
+
+    #[test]
+    fn delete_comment_template_has_both_ids() {
+        let c = cap(
+            "POST",
+            &format!(
+                "https://www.tiktok.com/api/comment/delete/?aid=1988&aweme_id={VID}&X-Bogus=1"
+            ),
+            Some(&format!("cid={CID}&aweme_id={VID}")),
+            &format!("https://www.tiktok.com/@creator/video/{VID}"),
+        );
+        let ids = id_candidates_for(ActionKind::DeleteComment, &c);
+        assert_eq!(ids.first().map(String::as_str), Some(CID));
+        assert_eq!(ids.last().map(String::as_str), Some(VID));
+        let t = templatize(ActionKind::DeleteComment, &c, CID).unwrap();
+        assert_eq!(
+            t.url,
+            "https://www.tiktok.com/api/comment/delete/?aid=1988&aweme_id={{VIDEO_ID}}"
+        );
+        assert_eq!(
+            t.body.as_deref(),
+            Some("cid={{ITEM_ID}}&aweme_id={{VIDEO_ID}}")
+        );
+        let item = Item {
+            id: "7400000000000000999".into(),
+            parent_id: Some("7300000000000000555".into()),
+            ..Default::default()
+        };
+        let p = t.prepare_item(&item);
+        assert!(p.url.ends_with("aweme_id=7300000000000000555"));
+        assert_eq!(
+            p.body.as_deref(),
+            Some("cid=7400000000000000999&aweme_id=7300000000000000555")
+        );
+    }
+
+    #[test]
+    fn comment_list_template_replaces_the_video() {
+        let c = cap(
+            "GET",
+            &format!(
+                "https://www.tiktok.com/api/comment/list/?aweme_id={VID}&count=20&cursor=0&X-Bogus=1"
+            ),
+            None,
+            &format!("https://www.tiktok.com/@creator/video/{VID}"),
+        );
+        let t = templatize_comment_list(&c).unwrap();
+        assert!(t.url.contains("aweme_id={{VIDEO_ID}}"));
+        let p = t.prepare_comments_page("7300000000000000555", "40");
+        assert_eq!(
+            p.url,
+            "https://www.tiktok.com/api/comment/list/?aweme_id=7300000000000000555&count=20&cursor=40"
+        );
+        let c = cap(
+            "GET",
+            "https://www.tiktok.com/api/comment/list/?count=20",
+            None,
+            "",
+        );
+        assert!(templatize_comment_list(&c).is_err());
     }
 
     #[test]

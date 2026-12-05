@@ -1,8 +1,10 @@
 //! The bridge between Rust and the TikTok tab.
 //!
 //! `TikTokPage` is a trait so the run engine can be tested with a fake page.
-//! `CdpPage` is the real thing: it talks to the browser over the Chrome
-//! DevTools Protocol and calls the functions of the injected `ttw.js`.
+//! Two real implementations, both of which only evaluate JavaScript in the tab
+//! and call the functions of the injected `ttw.js`:
+//! - `CdpPage`  — Chrome, Brave, Edge, Chromium, Arc, Vivaldi (Chrome DevTools Protocol)
+//! - `BidiPage` — Zen, Firefox (WebDriver BiDi), in `page_bidi.rs`
 
 use crate::model::{Captured, PreparedRequest, RawResponse, WhoAmI};
 use anyhow::{Context, Result, anyhow};
@@ -11,7 +13,6 @@ use chromiumoxide::Browser;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use futures::StreamExt;
-use serde::de::DeserializeOwned;
 use std::time::Duration;
 
 pub const BRIDGE_JS: &str = include_str!("js/ttw.js");
@@ -27,7 +28,57 @@ pub trait TikTokPage: Send + Sync {
     async fn send(&self, req: &PreparedRequest) -> Result<RawResponse>;
     /// Is a captcha / verification puzzle on screen?
     async fn captcha_visible(&self) -> Result<bool>;
+    /// End the remote-control session cleanly (before reconnecting).
+    async fn close(&self) {}
 }
+
+/// Something that can evaluate a JavaScript expression in the TikTok tab
+/// (awaiting promises) and return the resulting string.
+#[async_trait]
+pub trait JsEval: Send + Sync {
+    async fn eval_string(&self, expr: String) -> Result<String>;
+    async fn close_session(&self) {}
+}
+
+/// Wrap a `window.__TTW` call: re-install the bridge if the page lost it, and
+/// return the result as a JSON string.
+pub fn wrap_call(call: &str) -> String {
+    format!(
+        "(async () => {{ if (!window.__TTW) {{ {BRIDGE_JS} }} return JSON.stringify(await ({call})); }})()"
+    )
+}
+
+async fn call<T: serde::de::DeserializeOwned>(js: &(impl JsEval + ?Sized), c: &str) -> Result<T> {
+    let s = js.eval_string(wrap_call(c)).await?;
+    serde_json::from_str(&s).with_context(|| format!("decoding page answer: {:.200}", s))
+}
+
+#[async_trait]
+impl<T: JsEval> TikTokPage for T {
+    async fn whoami(&self) -> Result<WhoAmI> {
+        call(self, "window.__TTW.whoami()").await
+    }
+    async fn seq(&self) -> Result<u64> {
+        call(self, "window.__TTW.seq()").await
+    }
+    async fn since(&self, seq: u64) -> Result<Vec<Captured>> {
+        call(self, &format!("window.__TTW.since({seq})")).await
+    }
+    async fn send(&self, req: &PreparedRequest) -> Result<RawResponse> {
+        let arg = serde_json::to_string(req)?;
+        call(self, &format!("window.__TTW.send({arg})")).await
+    }
+    async fn captcha_visible(&self) -> Result<bool> {
+        call(self, "window.__TTW.captcha()").await
+    }
+    async fn close(&self) {
+        self.close_session().await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chromium: Chrome DevTools Protocol
+// ---------------------------------------------------------------------------
 
 pub struct CdpPage {
     _browser: Browser,
@@ -42,12 +93,8 @@ impl CdpPage {
             .await
             .context("connecting to the browser")?;
         let handler_task = tokio::spawn(async move {
-            while let Some(ev) = handler.next().await {
-                if ev.is_err() {
-                    // Individual protocol errors are not fatal; the stream ends when the browser closes.
-                    continue;
-                }
-            }
+            // Individual protocol errors are not fatal; the stream ends when the browser closes.
+            while handler.next().await.is_some() {}
         });
         let _ = browser.fetch_targets().await;
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -93,13 +140,11 @@ impl CdpPage {
             .build()
             .expect("valid evaluate params")
     }
+}
 
-    /// Evaluate `call` (an expression using `window.__TTW`) and decode its JSON result.
-    /// Re-installs the bridge first if the page lost it.
-    async fn call<T: DeserializeOwned>(&self, call: &str) -> Result<T> {
-        let expr = format!(
-            "(async () => {{ if (!window.__TTW) {{ {BRIDGE_JS} }} return JSON.stringify(await ({call})); }})()"
-        );
+#[async_trait]
+impl JsEval for CdpPage {
+    async fn eval_string(&self, expr: String) -> Result<String> {
         let res = self
             .page
             .evaluate_expression(Self::params(expr))
@@ -114,29 +159,7 @@ impl CdpPage {
                 ),
                 _ => anyhow!("page call failed: {e}"),
             })?;
-        let s: String = res
-            .into_value()
-            .map_err(|e| anyhow!("page returned nothing usable: {e}"))?;
-        serde_json::from_str(&s).with_context(|| format!("decoding page answer: {:.200}", s))
-    }
-}
-
-#[async_trait]
-impl TikTokPage for CdpPage {
-    async fn whoami(&self) -> Result<WhoAmI> {
-        self.call("window.__TTW.whoami()").await
-    }
-    async fn seq(&self) -> Result<u64> {
-        self.call("window.__TTW.seq()").await
-    }
-    async fn since(&self, seq: u64) -> Result<Vec<Captured>> {
-        self.call(&format!("window.__TTW.since({seq})")).await
-    }
-    async fn send(&self, req: &PreparedRequest) -> Result<RawResponse> {
-        let arg = serde_json::to_string(req)?;
-        self.call(&format!("window.__TTW.send({arg})")).await
-    }
-    async fn captcha_visible(&self) -> Result<bool> {
-        self.call("window.__TTW.captcha()").await
+        res.into_value()
+            .map_err(|e| anyhow!("page returned nothing usable: {e}"))
     }
 }

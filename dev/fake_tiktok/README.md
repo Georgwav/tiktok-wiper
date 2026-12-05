@@ -12,22 +12,19 @@ fake signer adds), which proves that replays go through the page's signer.
 ## Run it (Linux)
 
 ```bash
-cd dev/fake_tiktok && openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 30 -subj "/CN=www.tiktok.com" && python3 server.py
+cd dev/fake_tiktok && openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 30 -subj "/CN=www.tiktok.com" && sudo python3 server.py 443
 ```
 
-In a second terminal, start a throwaway Chromium that resolves www.tiktok.com to the fake server:
+In a second terminal (the example launches the browser itself, headless, with a throwaway profile):
 
 ```bash
-chromium --headless=new --no-proxy-server --ignore-certificate-errors --host-resolver-rules="MAP www.tiktok.com 127.0.0.1:8443" --remote-debugging-port=9334 --user-data-dir=/tmp/ttw-fake-profile https://www.tiktok.com/
+cargo run --example e2e_fake -- /path/to/zen zen
 ```
-
-In a third terminal:
 
 ```bash
-cargo run --example e2e_fake -- 9334
+cargo run --example e2e_fake -- /path/to/chromium chromium
 ```
 
-It ends with `== OK` when connect → login → teach list → read + backup → teach remove → dry run → remove 3 → verify all work.
-Restart the server to reset the 7 reposts.
-
-⚠️ Only use `--ignore-certificate-errors` with a throwaway profile like above, never with your real browser.
+It ends with `== OK` when connect → login → teach list → read + backup → teach remove → dry run →
+"oldest first, keep the newest 2" → verify all work. Restart the server to reset the 7 reposts.
+The test browser is told to accept the fake server's self-signed certificate; the real app never does that.

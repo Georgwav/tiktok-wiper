@@ -25,10 +25,37 @@
   const PREVIEW_CHARS = 4000;
 
   // Requests we never care about (telemetry, media, static files).
-  const NOISE = /(\/log\/|\/monitor|\/web\/report|slardar|\/collect\b|\/v1\/list\b|mssdk|mcs\.|mon\.|webcast\/|\.(png|jpe?g|webp|gif|svg|css|js|mjs|woff2?|ttf|mp4|m3u8|ts|ico)(\?|$))/i;
+  const NOISE = /(\/video\/tos\/|\/log\/|\/monitor|\/web\/report|slardar|\/collect\b|\/v1\/list\b|mssdk|mcs\.|mon\.|webcast\/|\.(png|jpe?g|webp|gif|svg|css|js|mjs|woff2?|ttf|mp4|m3u8|ts|ico)(\?|$))/i;
   const TIKTOK_HOST = /(^|\.)(tiktok\.com|tiktokv\.com|tiktokw\.us|tiktokv\.us|tiktokv\.eu)$/i;
 
-  const state = { seq: 0, captures: [] };
+  // Sequence numbers are time-based (microsecond-ish), so they keep growing
+  // across page loads: the app remembers "everything after X" while you
+  // navigate, and a full page load must not restart the count at 0.
+  let counter = 0;
+  const nextSeq = () => Date.now() * 1000 + (counter++ % 1000);
+  const state = { captures: [] };
+
+  // Captures also survive page loads in this tab (sessionStorage), so a click
+  // that navigates right after the request is not lost.
+  const STORE_KEY = '__ttw_caps';
+  const PERSIST_MAX = 150;
+  try {
+    const old = JSON.parse(sessionStorage.getItem(STORE_KEY) || '[]');
+    if (Array.isArray(old)) state.captures = old;
+  } catch (_) { /* storage unavailable */ }
+  let persistTimer = null;
+  function persist() {
+    if (persistTimer) return;
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      try {
+        const slim = state.captures.slice(-PERSIST_MAX).map((c) => Object.assign({}, c, {
+          response_preview: c.response_preview ? c.response_preview.slice(0, 1500) : c.response_preview,
+        }));
+        sessionStorage.setItem(STORE_KEY, JSON.stringify(slim));
+      } catch (_) { /* full or unavailable */ }
+    }, 250);
+  }
 
   const nativeFetch = window.fetch;
   const XHR = XMLHttpRequest.prototype;
@@ -80,11 +107,12 @@
   }
 
   function push(entry) {
-    entry.seq = ++state.seq;
+    entry.seq = nextSeq();
     entry.ts = Date.now();
     entry.page_url = location.href;
     state.captures.push(entry);
     if (state.captures.length > MAX_CAPTURES) state.captures.splice(0, state.captures.length - MAX_CAPTURES);
+    persist();
     return entry;
   }
 
@@ -109,7 +137,7 @@
     if (bodyPromise) bodyPromise.then((t) => { entry.body = t; });
     p.then((res) => {
       entry.status = res.status;
-      res.clone().text().then((t) => { entry.response_preview = t.slice(0, PREVIEW_CHARS); }).catch(() => {});
+      res.clone().text().then((t) => { entry.response_preview = t.slice(0, PREVIEW_CHARS); persist(); }).catch(() => {});
     }).catch((e) => { entry.status = 0; entry.response_preview = 'network error: ' + e; });
     return p;
   };
@@ -134,6 +162,7 @@
             const rt = this.responseType;
             const text = (rt === '' || rt === 'text') ? this.responseText : (rt === 'json' ? JSON.stringify(this.response) : '[' + rt + ' response]');
             entry.response_preview = String(text || '').slice(0, PREVIEW_CHARS);
+            persist();
           } catch (_) { /* ignore */ }
         });
       }
@@ -230,7 +259,7 @@
 
   window.__TTW = Object.freeze({
     version: VERSION,
-    seq: () => state.seq,
+    seq: () => Date.now() * 1000 - 1,
     since: (seq) => state.captures.filter((c) => c.seq > seq),
     whoami,
     send,

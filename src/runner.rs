@@ -198,7 +198,7 @@ pub async fn run(
             }
             first = false;
             let item = queue.pop_front().expect("checked non-empty");
-            let req = template.prepare(&item.id);
+            let req = template.prepare_item(&item);
             let p = page.clone();
             inflight.spawn(async move {
                 let outcome = match p.send(&req).await {
@@ -441,6 +441,7 @@ mod tests {
             url: String::new(),
             position: pos,
             create_time: None,
+            parent_id: None,
         }
     }
 
@@ -597,7 +598,11 @@ mod tests {
         // Restart with the same selection: done ids are filtered out by build_queue.
         let all: Vec<Item> = ids.iter().enumerate().map(|(i, id)| item(id, i)).collect();
         let done = st.lock().unwrap().done(ActionKind::RemoveRepost);
-        let q = crate::selection::build_queue(&all, &Default::default(), &done);
+        let newest_first = crate::selection::Selection {
+            order: crate::selection::Order::NewestFirst,
+            ..Default::default()
+        };
+        let q = crate::selection::build_queue(&all, &newest_first, &done);
         assert_eq!(
             q.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
             ["22222222", "33333333"]

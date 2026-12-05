@@ -7,11 +7,17 @@ use crate::runner::{Control, Outcome, RunEvent};
 use crate::selection::{self, Order, Range, Selection};
 use crate::stats::{Snapshot, fmt_eta};
 use crate::store::Store;
-use crate::worker::{self, Candidate, Cmd, Ev, Handle, RunRequest};
+use crate::worker::{self, Candidate, Cmd, Ev, Handle, RunRequest, ScanRequest};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Reposts,
+    Comments,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RangeKind {
@@ -57,7 +63,14 @@ pub struct App {
     captcha: bool,
     snapshot: Snapshot,
     recent: VecDeque<(bool, String)>,
-    verify: Option<(Vec<Item>, usize)>,
+    verify: Option<(ActionKind, Vec<Item>, usize)>,
+
+    tab: Tab,
+    scan_text: String,
+    scan_backups: bool,
+    scan_rescan: bool,
+    scan_pages: usize,
+    scan_progress: (usize, usize, usize),
 }
 
 const GREEN: Color32 = Color32::from_rgb(40, 160, 80);
@@ -137,6 +150,12 @@ impl App {
             snapshot: Snapshot::default(),
             recent: VecDeque::new(),
             verify: None,
+            tab: Tab::Reposts,
+            scan_text: String::new(),
+            scan_backups: false,
+            scan_rescan: false,
+            scan_pages: 30,
+            scan_progress: (0, 0, 0),
         }
     }
 
@@ -205,6 +224,11 @@ impl App {
                             Outcome::RateLimited(w) => (false, format!("slowed down: {w}")),
                             Outcome::Captcha => (false, "captcha".to_string()),
                         };
+                        let what = if item.parent_id.is_some() {
+                            what.replace("remove", "delete")
+                        } else {
+                            what
+                        };
                         let line = format!(
                             "{what} — @{} — {} — {}",
                             item.author,
@@ -230,9 +254,15 @@ impl App {
                     }
                 },
                 Ev::Verified {
+                    action,
                     still_there,
                     list_size,
-                } => self.verify = Some((still_there, list_size)),
+                } => self.verify = Some((action, still_there, list_size)),
+                Ev::ScanProgress {
+                    videos_done,
+                    videos_total,
+                    found,
+                } => self.scan_progress = (videos_done, videos_total, found),
             }
         }
     }
@@ -291,7 +321,12 @@ impl App {
                 self.browser_idx = 0;
             }
             if ui.button("Reconnect").on_hover_text("Attach to the browser if it is already open").clicked() {
-                self.send(Cmd::Connect);
+                let engine = self
+                    .browsers
+                    .get(self.browser_idx)
+                    .map(|b| b.engine)
+                    .unwrap_or(browser::Engine::Chromium);
+                self.send(Cmd::Connect(engine, Default::default()));
             }
             status_dot(ui, self.connected, if self.connected { "connected" } else { "not connected" });
         });
@@ -405,7 +440,11 @@ impl App {
                     let chosen = &cands[self.cand_idx.min(cands.len() - 1)];
                     if !a.is_list() {
                         ui.horizontal(|ui| {
-                            ui.label("Video id you acted on:");
+                            ui.label(if a == ActionKind::DeleteComment {
+                                "Comment id you deleted:"
+                            } else {
+                                "Video id you acted on:"
+                            });
                             ui.text_edit_singleline(&mut self.cand_id);
                             for id in chosen.ids.iter().take(3) {
                                 if ui.small_button(id).clicked() {
@@ -500,19 +539,150 @@ impl App {
         self.teach_row(ui, ActionKind::RemoveRepost, en);
     }
 
-    fn step_run(&mut self, ui: &mut egui::Ui) {
+    fn step_find_comments(&mut self, ui: &mut egui::Ui) {
+        let li = self.logged_in();
+        ui.label("TikTok's website has no \"my comments\" page, so the app looks through the comments of videos you tell it about and keeps the ones written by you.");
+        ui.label(RichText::new("Videos to check (paste video links, one per line):").strong());
+        ui.add(
+            egui::TextEdit::multiline(&mut self.scan_text)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("https://www.tiktok.com/@someone/video/7…"),
+        );
+        let pasted = selection::parse_id_list(&self.scan_text);
+        ui.small(format!(
+            "{} video(s) in the box. Tip: drop your TikTok data export file (user_data_tiktok.json, or Comments.txt) onto this window — the app takes the video links from its comments section.",
+            pasted.len()
+        ));
+        let backups = self.repost_backup_count();
+        ui.checkbox(
+            &mut self.scan_backups,
+            format!("Also check every video from my reposts backups ({backups} backup file(s) — slow, good for overnight)"),
+        );
+        ui.horizontal(|ui| {
+            ui.checkbox(
+                &mut self.scan_rescan,
+                "Check videos again that were already checked",
+            );
+            ui.label("· max comment pages per video:");
+            ui.add(egui::DragValue::new(&mut self.scan_pages).range(1..=500));
+        });
+        let has_tpl = self
+            .store
+            .lock()
+            .unwrap()
+            .data
+            .templates
+            .contains_key(&ActionKind::ListComments);
+        ui.horizontal(|ui| {
+            let enabled = li
+                && has_tpl
+                && !self.running
+                && self.busy.is_none()
+                && (!pasted.is_empty() || self.scan_backups);
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new("Find my comments + write backup"),
+                )
+                .clicked()
+            {
+                self.scan_progress = (0, 0, 0);
+                let _ = self.h.ctrl.send(Control::Run);
+                self.send(Cmd::ScanComments(ScanRequest {
+                    videos: pasted.iter().cloned().collect(),
+                    include_repost_backups: self.scan_backups,
+                    rescan: self.scan_rescan,
+                    max_pages_per_video: self.scan_pages,
+                }));
+            }
+            if self.busy.as_deref() == Some("ScanComments") {
+                ui.spinner();
+                let (d, t, f) = self.scan_progress;
+                ui.label(format!(
+                    "{d} / {t} videos checked, {f} new comment(s) found"
+                ));
+                if ui.button("Stop").clicked() {
+                    let _ = self.h.ctrl.send(Control::Stop);
+                }
+            } else {
+                let known = self.known(ActionKind::ListComments);
+                ui.label(format!("{known} comment(s) of yours known"));
+            }
+            if !has_tpl {
+                ui.small("(teach \"Comments list\" first)");
+            }
+        });
+        ui.small("Limits: replies you wrote under other people's comments are only found if TikTok shows them inline; on videos with huge comment sections your comment may be beyond the page limit.");
+    }
+
+    fn repost_backup_count(&self) -> usize {
+        std::fs::read_dir(self.paths.backups())
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| {
+                        let n = e.file_name();
+                        let n = n.to_string_lossy();
+                        n.starts_with("reposts-") && n.ends_with(".json")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn known(&self, list: ActionKind) -> usize {
+        self.store
+            .lock()
+            .unwrap()
+            .data
+            .last_list
+            .get(&list)
+            .map(Vec::len)
+            .unwrap_or(0)
+    }
+
+    fn step_teach_delete_comment(&mut self, ui: &mut egui::Ui) {
+        let has_backup = self
+            .store
+            .lock()
+            .unwrap()
+            .data
+            .last_list
+            .contains_key(&ActionKind::ListComments);
+        if !has_backup {
+            ui.colored_label(
+                AMBER,
+                "Do step 4 first: your comments must be found and backed up before you delete anything.",
+            );
+        }
+        let en = self.logged_in() && has_backup;
+        self.teach_row(ui, ActionKind::DeleteComment, en);
+    }
+
+    fn step_run(&mut self, ui: &mut egui::Ui, action: ActionKind) {
+        let comments = action == ActionKind::DeleteComment;
+        let list_kind = if comments {
+            ActionKind::ListComments
+        } else {
+            ActionKind::ListReposts
+        };
+        let noun = if comments { "comment" } else { "repost" };
         ui.add_enabled_ui(!self.running, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Order:");
-                ui.radio_value(&mut self.order, Order::NewestFirst, Order::NewestFirst.label());
                 ui.radio_value(&mut self.order, Order::OldestFirst, Order::OldestFirst.label());
+                ui.radio_value(&mut self.order, Order::NewestFirst, Order::NewestFirst.label());
             });
             ui.horizontal(|ui| {
                 ui.label("Which:");
                 ui.radio_value(&mut self.range_kind, RangeKind::All, "all");
                 ui.radio_value(&mut self.range_kind, RangeKind::FirstN, "only the first N");
                 ui.radio_value(&mut self.range_kind, RangeKind::SkipLatest, "all except the latest N");
-                ui.radio_value(&mut self.range_kind, RangeKind::OlderThan, "only videos older than");
+                ui.radio_value(
+                    &mut self.range_kind,
+                    RangeKind::OlderThan,
+                    if comments { "only comments older than" } else { "only videos older than" },
+                );
             });
             ui.horizontal(|ui| match self.range_kind {
                 RangeKind::FirstN | RangeKind::SkipLatest => {
@@ -522,11 +692,13 @@ impl App {
                 RangeKind::OlderThan => {
                     ui.label("date (YYYY-MM-DD):");
                     ui.text_edit_singleline(&mut self.date_text);
-                    ui.small("(the video's upload date — TikTok's web list doesn't say when you reposted)");
+                    if !comments {
+                        ui.small("(the video's upload date — TikTok's web list doesn't say when you reposted)");
+                    }
                 }
                 RangeKind::All => {}
             });
-            ui.collapsing("Never remove these (ids or video links, one per line)", |ui| {
+            ui.collapsing(if comments { "Never delete these (comment ids, one per line)" } else { "Never remove these (ids or video links, one per line)" }, |ui| {
                 ui.add(egui::TextEdit::multiline(&mut self.exclude_text).desired_rows(3).desired_width(f32::INFINITY));
                 ui.small(format!("{} id(s) excluded", selection::parse_id_list(&self.exclude_text).len()));
             });
@@ -553,18 +725,18 @@ impl App {
             .unwrap()
             .data
             .last_list
-            .get(&ActionKind::ListReposts)
+            .get(&list_kind)
             .cloned()
             .unwrap_or_default();
-        let done = self.store.lock().unwrap().done(ActionKind::RemoveRepost);
-        let failed = self.store.lock().unwrap().failed(ActionKind::RemoveRepost);
+        let done = self.store.lock().unwrap().done(action);
+        let failed = self.store.lock().unwrap().failed(action);
         let ready_tpl = self
             .store
             .lock()
             .unwrap()
             .data
             .templates
-            .contains_key(&ActionKind::RemoveRepost);
+            .contains_key(&action);
         let sel = self.selection();
         let preview = sel
             .as_ref()
@@ -577,7 +749,7 @@ impl App {
             }
             (Ok(s), Some(q)) => {
                 ui.label(format!(
-                    "→ {} repost(s) to process ({}). Done earlier: {}.",
+                    "→ {} {noun}(s) to process ({}). Done earlier: {}.",
                     q.len(),
                     s.describe(),
                     done.len()
@@ -602,6 +774,7 @@ impl App {
             {
                 self.save_settings();
                 let req = RunRequest {
+                    action,
                     selection: sel.clone().unwrap(),
                     dry_run: self.dry_run,
                     concurrency: self.concurrency,
@@ -632,7 +805,7 @@ impl App {
                 }
             }
             if !ready_tpl {
-                ui.small("(teach \"Remove repost\" first)");
+                ui.small(format!("(teach \"{}\" first)", action.label()));
             }
         });
 
@@ -652,7 +825,7 @@ impl App {
             ui.add(egui::ProgressBar::new(frac).show_percentage());
             ui.horizontal(|ui| {
                 ui.colored_label(GREEN, format!("✔ {}", s.ok));
-                ui.colored_label(RED, format!("✘ {}", s.failed));
+                ui.colored_label(RED, format!("× {}", s.failed));
                 ui.label(format!("of {}", s.total));
                 if !self.run_dry {
                     ui.label(format!(
@@ -689,14 +862,19 @@ impl App {
                     !self.running && self.logged_in(),
                     egui::Button::new("Verify"),
                 )
-                .on_hover_text("Re-read the list and check what is still there")
+                .on_hover_text("Re-read and check what is still there")
                 .clicked()
             {
                 let _ = self.h.ctrl.send(Control::Run);
-                self.send(Cmd::Verify);
+                self.send(Cmd::Verify(action));
             }
+            let verify = self
+                .verify
+                .clone()
+                .filter(|v| v.0 == action)
+                .map(|v| (v.1, v.2));
             let mut retry: BTreeSet<String> = failed.keys().cloned().collect();
-            if let Some((still, _)) = &self.verify {
+            if let Some((still, _)) = &verify {
                 retry.extend(still.iter().map(|i| i.id.clone()));
             }
             let n = retry.len();
@@ -708,6 +886,7 @@ impl App {
                 .clicked()
             {
                 let req = RunRequest {
+                    action,
                     selection: Selection {
                         order: self.order,
                         range: Range::All,
@@ -726,18 +905,18 @@ impl App {
                     self.confirm = Some(req);
                 }
             }
-            if let Some((still, size)) = &self.verify {
+            if let Some((still, size)) = &verify {
                 if still.is_empty() {
                     status_dot(
                         ui,
                         true,
-                        &format!("all targeted reposts are gone ({size} left in your list)"),
+                        &format!("all targeted {noun}s are gone ({size} left)"),
                     );
                 } else {
                     status_dot(
                         ui,
                         false,
-                        &format!("{} still there ({size} in your list)", still.len()),
+                        &format!("{} still there ({size} left)", still.len()),
                     );
                 }
             }
@@ -756,15 +935,23 @@ impl App {
         let mut close = false;
         egui::Modal::new(egui::Id::unique("tiktok-wiper-confirm")).show(ctx, |ui| {
             ui.set_max_width(460.0);
-            ui.heading("Really remove reposts?");
+            let comments = req.action == ActionKind::DeleteComment;
+            let noun = if comments { "comments" } else { "reposts" };
+            ui.heading(if comments { "Really delete comments?" } else { "Really remove reposts?" });
             ui.add_space(6.0);
             ui.label(format!("Account: @{handle}"));
-            ui.label(RichText::new(format!("Reposts to remove: {}", req.confirmed_max)).strong());
+            ui.label(RichText::new(format!("{} to {}: {}", if comments { "Comments" } else { "Reposts" }, if comments { "delete" } else { "remove" }, req.confirmed_max)).strong());
             ui.label(format!("Selection: {}", req.selection.describe()));
             ui.label(format!("Speed: {} parallel, {} ms pause (self-adjusting)", req.concurrency, req.delay_ms));
             ui.add_space(6.0);
-            ui.label("Step 1 is automatic: your full reposts list is read again and saved as a backup (JSON + CSV) before anything is removed.");
-            ui.label("This can't be undone by the app — you would have to re-repost by hand from the backup.");
+            if comments {
+                ui.label("Step 1 is automatic: all comments of yours that the app found are saved as a backup (JSON + CSV, with their text and video link) before anything is deleted.");
+                ui.label("Deleted comments can't be restored — not by the app and not by TikTok.");
+            } else {
+                ui.label("Step 1 is automatic: your full reposts list is read again and saved as a backup (JSON + CSV) before anything is removed.");
+                ui.label("This can't be undone by the app — you would have to re-repost by hand from the backup.");
+            }
+            let _ = noun;
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button(RichText::new(format!("Yes, remove {}", req.confirmed_max)).color(RED).strong()).clicked() {
@@ -779,6 +966,48 @@ impl App {
         });
         if close {
             self.confirm = None;
+        }
+    }
+}
+
+impl App {
+    /// A file dropped on the window: a TikTok data export or a list of links.
+    fn take_dropped_files(&mut self, ctx: &egui::Context) {
+        let files = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in files {
+            let name = f.path().display().to_string();
+            let text = match f.bytes() {
+                Ok(b) => b,
+                Err(e) => {
+                    self.log(format!("Could not read {name}: {e}"));
+                    continue;
+                }
+            };
+            if name.to_ascii_lowercase().ends_with(".zip") {
+                self.log(format!("{name} is a zip file: unzip it first (double-click it), then drop the user_data_tiktok.json (or Comments.txt) from inside it."));
+                continue;
+            }
+            let (ids, no_link) =
+                crate::listing::videos_from_export(&String::from_utf8_lossy(&text));
+            let had = selection::parse_id_list(&self.scan_text);
+            let new: Vec<String> = ids.into_iter().filter(|i| !had.contains(i)).collect();
+            for id in &new {
+                if !self.scan_text.is_empty() && !self.scan_text.ends_with('\n') {
+                    self.scan_text.push('\n');
+                }
+                self.scan_text
+                    .push_str(&format!("https://www.tiktok.com/video/{id}"));
+            }
+            self.tab = Tab::Comments;
+            self.log(format!(
+                "From {name}: {} new video(s) with your comments added to step 4.{}",
+                new.len(),
+                if no_link > 0 {
+                    format!(" {no_link} comment(s) in the file have no video link, so they can't be found this way.")
+                } else {
+                    String::new()
+                }
+            ));
         }
     }
 }
@@ -812,6 +1041,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain();
         let ctx = ui.ctx().clone();
+        self.take_dropped_files(&ctx);
 
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -859,9 +1089,29 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 section(ui, "1 · Browser", |ui| self.step_browser(ui));
                 section(ui, "2 · Log in to TikTok (in the browser window)", |ui| self.step_login(ui));
-                section(ui, "3 · Read your reposts + backup", |ui| self.step_list(ui));
-                section(ui, "4 · Teach \"remove repost\"", |ui| self.step_teach_remove(ui));
-                section(ui, "5 · Remove reposts", |ui| self.step_run(ui));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Clean up:").strong());
+                    let busy = self.running;
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.selectable_value(&mut self.tab, Tab::Reposts, RichText::new("Reposts").size(16.0));
+                        ui.selectable_value(&mut self.tab, Tab::Comments, RichText::new("Comments").size(16.0));
+                    });
+                });
+                ui.add_space(4.0);
+                match self.tab {
+                    Tab::Reposts => {
+                        section(ui, "3 · Read your reposts + backup", |ui| self.step_list(ui));
+                        section(ui, "4 · Teach \"remove repost\"", |ui| self.step_teach_remove(ui));
+                        section(ui, "5 · Remove reposts", |ui| self.step_run(ui, ActionKind::RemoveRepost));
+                    }
+                    Tab::Comments => {
+                        let li = self.logged_in();
+                        section(ui, "3 · Teach \"comments list\"", |ui| self.teach_row(ui, ActionKind::ListComments, li));
+                        section(ui, "4 · Find your comments + backup", |ui| self.step_find_comments(ui));
+                        section(ui, "5 · Teach \"delete comment\"", |ui| self.step_teach_delete_comment(ui));
+                        section(ui, "6 · Delete comments", |ui| self.step_run(ui, ActionKind::DeleteComment));
+                    }
+                }
                 ui.small("Uses unofficial TikTok web endpoints from your own logged-in browser. May break at any time and may violate TikTok's terms. Use at your own risk.");
             });
         });
