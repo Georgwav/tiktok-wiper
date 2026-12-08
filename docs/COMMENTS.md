@@ -11,7 +11,14 @@ request (learnable by example) — **finding** your comments is the hard part.
 ## How the app finds them
 
 It reads the comment list of each video you point it to and keeps the comments written by you
-(matched by your @handle / secUid). Where the videos come from:
+(matched by your @handle / secUid).
+
+On a real account (Dec 2026) TikTok answers the app's own replay of the comment-list request with an **empty
+body**, even when signed by the page's `frontierSign`: the web app adds a signature the page does not hand out.
+So the app switches automatically to **opening each video in the tab** (`/@_/video/<id>`, muted) and reading the
+comment-list answers TikTok's own page receives, scrolling the comment list for more pages. A few seconds per video.
+
+Where the videos come from:
 
 | Source | How | Notes |
 |---|---|---|

@@ -4,6 +4,7 @@ CONTROL_PORT = 8081
 ACTIONS = queue.Queue()
 ITEMS = [str(7300000000000000000 + i) for i in range(1, 8)]  # 7 reposts, newest first
 LOG = []
+GEN = 0
 # Comments on 3 videos. 4 of them are by "testuser" (the fake logged-in user):
 # two on V1 (one on page 2), one reply shown inline on V2, one on V3.
 def C(cid, user, t, replies=None):
@@ -24,7 +25,9 @@ const f = window.fetch;
 // signs it explicitly with byted_acrawler.frontierSign before sending.
 window.fetch = function(u, init) { u = String(u); if ((u.includes('/api/') || u.includes('/tiktok/')) && !u.includes('/api/comment/list') && !u.includes('X-Bogus')) u += (u.includes('?')?'&':'?') + 'X-Bogus=SIGNED' + Math.floor(Math.random()*1000); return f.call(this, u, init); };
 window.byted_acrawler = { frontierSign: (url) => ({ 'X-Bogus': 'FRONTIER' + Math.floor(Math.random()*1000) }) };
-function appFetch(u) { const s = window.byted_acrawler.frontierSign(location.origin + u); return fetch(u + '&X-Bogus=' + s['X-Bogus']); }
+// Like the real site, the web app adds a second, internal signature (X-Gnarly)
+// that the page does not hand out: replays by the app get an empty answer.
+function appFetch(u) { const s = window.byted_acrawler.frontierSign(location.origin + u); return fetch(u + '&X-Bogus=' + s['X-Bogus'] + '&X-Gnarly=internal'); }
 // Like the real site, opening your profile is a full page load (a new document).
 function openReposts() { location.href = '/@testuser?tab=reposts'; }
 async function loadReposts() { await fetch('/api/repost/item_list/?secUid=SEC123&count=3&cursor=0&msToken=abc', {credentials:'include'}); }
@@ -34,7 +37,23 @@ new EventSource('/__events').onmessage = (e) => { try { eval(e.data); } catch (e
 // Opening a video is a full page load; its comments load right after.
 function openVideo(id) { location.href = '/@creator/video/' + id; }
 const vm = location.pathname.match(/\/video\/(\d+)/);
-if (vm) setTimeout(() => appFetch('/api/comment/list/?aweme_id=' + vm[1] + '&count=3&cursor=0&aid=1988'), 300);
+// The video page: a <video>, and a scrollable comment list that loads the
+// next page (3 comments) when scrolled to the bottom.
+if (vm) window.addEventListener('DOMContentLoaded', () => {
+  const v = document.createElement('video'); document.body.appendChild(v);
+  const list = document.createElement('div'); list.setAttribute('data-e2e', 'comment-list');
+  list.style.cssText = 'height:200px;overflow-y:auto'; document.body.appendChild(list);
+  let cursor = 0, more = true, busy = false;
+  async function load() {
+    if (!more || busy) return; busy = true;
+    const r = await appFetch('/api/comment/list/?aweme_id=' + vm[1] + '&count=3&cursor=' + cursor + '&aid=1988');
+    const j = await r.json(); busy = false;
+    for (const c of (j.comments || [])) { const d = document.createElement('div'); d.setAttribute('data-e2e', 'comment-level-1'); d.style.height = '120px'; d.textContent = c.text; list.appendChild(d); }
+    cursor = j.cursor; more = !!j.has_more;
+  }
+  list.addEventListener('scroll', () => { if (list.scrollTop + list.clientHeight >= list.scrollHeight - 5) load(); });
+  setTimeout(load, 300);
+});
 async function deleteComment(cid, vid) { history.pushState({}, '', '/@creator/video/' + vid); await fetch('/api/comment/delete/?aweme_id=' + vid + '&aid=1988', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:'cid=' + cid + '&aweme_id=' + vid}); }
 async function unrepost(id) { history.pushState({}, '', '/@someone/video/' + id); await fetch('/tiktok/v1/upvote/delete?item_id=' + id + '&aid=1988', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded','tt-csrf-token':'x'}, body:'item_id=' + id}); }
 </script></body></html>"""
@@ -50,7 +69,7 @@ class H(http.server.BaseHTTPRequestHandler):
             page = ITEMS[cur:cur+n]
             self.send_json({"statusCode":0 if signed else 10000, "itemList":[{"id":i,"desc":"video "+i[-2:],"createTime":1700000000-int(i[-2:])*86400,"author":{"uniqueId":"creator"+i[-1]}} for i in page], "cursor":str(cur+n), "hasMore": cur+n < len(ITEMS)})
         elif u.path.startswith('/api/comment/list'):
-            LOG.append(('COMMENTS', self.path)); signed = 'X-Bogus' in q
+            LOG.append(('COMMENTS', self.path)); signed = 'X-Bogus' in q and 'X-Gnarly' in q
             vid = q.get('aweme_id',[''])[0]; cur = int(q.get('cursor',['0'])[0]); n = int(q.get('count',['20'])[0])
             allc = COMMENTS.get(vid, []); page = allc[cur:cur+n]
             if not signed:  # real TikTok answers an empty body here
@@ -58,9 +77,16 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_json({"status_code":0, "comments": page or None, "cursor": cur+n, "has_more": 1 if cur+n < len(allc) else 0, "total": len(allc)})
         elif u.path == '/__events':
             self.send_response(200); self.send_header('content-type','text/event-stream'); self.send_header('cache-control','no-cache'); self.end_headers()
+            # Only the newest page (the one open now) gets the actions; streams of
+            # pages that were navigated away from stop taking them.
+            global GEN
+            GEN += 1; mine = GEN
             try:
-                while True:
-                    try: js = ACTIONS.get(timeout=1); self.wfile.write(('data: ' + js + '\n\n').encode())
+                while mine == GEN:
+                    try:
+                        js = ACTIONS.get(timeout=0.3)
+                        if mine != GEN: ACTIONS.put(js); return
+                        self.wfile.write(('data: ' + js + '\n\n').encode())
                     except queue.Empty: self.wfile.write(b': ping\n\n')
                     self.wfile.flush()
             except Exception: return

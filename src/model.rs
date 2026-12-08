@@ -126,6 +126,14 @@ pub struct RawResponse {
     pub signed: bool,
 }
 
+/// The full answer of one of TikTok's own comment-list requests, as the page received it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Body {
+    pub seq: u64,
+    pub url: String,
+    pub text: String,
+}
+
 /// Who is logged in, as read from the page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WhoAmI {

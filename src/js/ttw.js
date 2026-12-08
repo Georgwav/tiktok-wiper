@@ -19,9 +19,9 @@
 (() => {
   'use strict';
   // An older bridge from a previous app version is replaced.
-  if (window.__TTW && window.__TTW.version >= 2) return;
+  if (window.__TTW && window.__TTW.version >= 3) return;
 
-  const VERSION = 2;
+  const VERSION = 3;
   const MAX_CAPTURES = 500;
   const PREVIEW_CHARS = 4000;
 
@@ -34,7 +34,17 @@
   // navigate, and a full page load must not restart the count at 0.
   let counter = 0;
   const nextSeq = () => Date.now() * 1000 + (counter++ % 1000);
-  const state = { captures: [] };
+  const state = { captures: [], bodies: [] };
+
+  // Full answers of TikTok's own comment-list requests (the app reads your
+  // comments from them when it opens videos in this tab).
+  const BODY_URL = /\/api\/comment\/list\/(\?|$)/;
+  const MAX_BODIES = 40;
+  function keepBody(entry, text) {
+    if (!text || !BODY_URL.test(entry.url)) return;
+    state.bodies.push({ seq: entry.seq, url: entry.url, text });
+    if (state.bodies.length > MAX_BODIES) state.bodies.splice(0, state.bodies.length - MAX_BODIES);
+  }
 
   // Captures also survive page loads in this tab (sessionStorage), so a click
   // that navigates right after the request is not lost.
@@ -138,7 +148,7 @@
     if (bodyPromise) bodyPromise.then((t) => { entry.body = t; });
     p.then((res) => {
       entry.status = res.status;
-      res.clone().text().then((t) => { entry.response_preview = t.slice(0, PREVIEW_CHARS); persist(); }).catch(() => {});
+      res.clone().text().then((t) => { entry.response_preview = t.slice(0, PREVIEW_CHARS); keepBody(entry, t); persist(); }).catch(() => {});
     }).catch((e) => { entry.status = 0; entry.response_preview = 'network error: ' + e; });
     return p;
   };
@@ -163,6 +173,7 @@
             const rt = this.responseType;
             const text = (rt === '' || rt === 'text') ? this.responseText : (rt === 'json' ? JSON.stringify(this.response) : '[' + rt + ' response]');
             entry.response_preview = String(text || '').slice(0, PREVIEW_CHARS);
+            keepBody(entry, String(text || ''));
             persist();
           } catch (_) { /* ignore */ }
         });
@@ -265,6 +276,7 @@
       if (signed) {
         r = await once(signed);
         r.signed = true;
+        if (r.status === 200 && r.text === '') r.error = 'empty answer, even when signed by the page';
       } else {
         r.error = 'empty answer and no page signer found';
       }
@@ -290,6 +302,56 @@
     }
   }
 
+  // ---- driving the tab (comment scan) -------------------------------------
+  // While the app opens videos one after another, keep them silent.
+  const QUIET_KEY = '__ttw_quiet_until';
+  function quiet() {
+    let until = 0;
+    try { until = Number(sessionStorage.getItem(QUIET_KEY) || 0); } catch (_) { /* ignore */ }
+    if (Date.now() > until) return;
+    for (const v of document.querySelectorAll('video, audio')) { try { v.muted = true; v.pause(); } catch (_) { /* ignore */ } }
+  }
+  setInterval(quiet, 500);
+
+  function goto(url) {
+    try { sessionStorage.setItem(QUIET_KEY, String(Date.now() + 120000)); } catch (_) { /* ignore */ }
+    setTimeout(() => { location.href = url; }, 30);
+    return true;
+  }
+
+  function bodies(since) {
+    return state.bodies.filter((b) => b.seq > since);
+  }
+
+  // Scroll the comment list (or the page) to the bottom so TikTok loads the next page.
+  function scrollComments() {
+    const all = Array.from(document.querySelectorAll('div, section, ul'));
+    let best = null, bestScore = -1;
+    for (const el of all) {
+      if (el.scrollHeight <= el.clientHeight + 20 || el.clientHeight < 50) continue;
+      const oy = getComputedStyle(el).overflowY;
+      if (oy !== 'auto' && oy !== 'scroll') continue;
+      const tag = ((el.getAttribute('data-e2e') || '') + ' ' + (el.className && el.className.baseVal === undefined ? el.className : '')).toLowerCase();
+      let score = el.querySelector('[data-e2e*="comment"]') ? 2 : 0;
+      if (tag.includes('comment')) score += 3;
+      if (score > bestScore) { best = el; bestScore = score; }
+    }
+    if (best) {
+      best.scrollTop = best.scrollHeight;
+      best.dispatchEvent(new Event('scroll'));
+      return 'list';
+    }
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    return 'page';
+  }
+
+  // If the comments are not shown yet, click the comments button.
+  function openComments() {
+    const el = document.querySelector('[data-e2e="comment-icon"], [data-e2e="browse-comment-icon"], [data-e2e*="comment-icon"], button[aria-label*="omment"]');
+    if (el) { el.click(); return 'clicked'; }
+    return 'none';
+  }
+
   window.__TTW = Object.freeze({
     version: VERSION,
     seq: () => Date.now() * 1000 - 1,
@@ -298,5 +360,9 @@
     send,
     captcha: captchaVisible,
     location: () => location.href,
+    goto,
+    bodies,
+    scrollComments,
+    openComments,
   });
 })();

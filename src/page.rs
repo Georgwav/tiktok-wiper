@@ -6,8 +6,8 @@
 //! - `CdpPage`  — Chrome, Brave, Edge, Chromium, Arc, Vivaldi (Chrome DevTools Protocol)
 //! - `BidiPage` — Zen, Firefox (WebDriver BiDi), in `page_bidi.rs`
 
-use crate::model::{Captured, PreparedRequest, RawResponse, WhoAmI};
-use anyhow::{Context, Result, anyhow};
+use crate::model::{Body, Captured, PreparedRequest, RawResponse, WhoAmI};
+use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use chromiumoxide::Browser;
 use chromiumoxide::Page;
@@ -30,6 +30,18 @@ pub trait TikTokPage: Send + Sync {
     async fn captcha_visible(&self) -> Result<bool>;
     /// End the remote-control session cleanly (before reconnecting).
     async fn close(&self) {}
+    /// Open `url` in the TikTok tab (a full page load).
+    async fn goto(&self, _url: &str) -> Result<()> {
+        bail!("this page cannot navigate")
+    }
+    /// Comment-list answers TikTok's own page received after `seq`.
+    async fn bodies(&self, _since: u64) -> Result<Vec<Body>> {
+        Ok(vec![])
+    }
+    /// Run one of the bridge's page helpers (`scrollComments`, `openComments`).
+    async fn page_action(&self, _name: &str) -> Result<String> {
+        Ok(String::new())
+    }
 }
 
 /// Something that can evaluate a JavaScript expression in the TikTok tab
@@ -73,6 +85,20 @@ impl<T: JsEval> TikTokPage for T {
     }
     async fn close(&self) {
         self.close_session().await
+    }
+    async fn goto(&self, url: &str) -> Result<()> {
+        let arg = serde_json::to_string(url)?;
+        let _: bool = call(self, &format!("window.__TTW.goto({arg})")).await?;
+        Ok(())
+    }
+    async fn bodies(&self, since: u64) -> Result<Vec<Body>> {
+        call(self, &format!("window.__TTW.bodies({since})")).await
+    }
+    async fn page_action(&self, name: &str) -> Result<String> {
+        if !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+            bail!("bad page action {name:?}");
+        }
+        call(self, &format!("window.__TTW.{name}()")).await
     }
 }
 

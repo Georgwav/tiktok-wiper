@@ -124,6 +124,9 @@ struct Worker {
     last_run_ids: Vec<String>,
     log_file: Option<std::fs::File>,
     signer_noted: bool,
+    /// How comments are read: replaying the learned request, or (when TikTok
+    /// does not answer that) opening each video in the tab.
+    open_videos: bool,
 }
 
 /// Start the worker thread. `repaint` wakes the window when events arrive.
@@ -169,6 +172,7 @@ pub fn spawn(
                     last_run_ids: vec![],
                     log_file,
                     signer_noted: false,
+                    open_videos: false,
                 };
                 w.log(format!(
                     "TikTok Wiper {} started. Data folder: {}",
@@ -448,6 +452,10 @@ impl Worker {
                     p.seen,
                     p.mine.len()
                 )),
+                Err(e) if e.to_string().contains("empty answer") => {
+                    self.open_videos = true;
+                    self.log("  TikTok does not answer this request when the app sends it. No problem: to find your comments the app will open each video in the browser tab and read the comments TikTok loads there (slower, a few seconds per video).");
+                }
                 Err(e) => self.log(format!(
                     "  test read FAILED ({e:#}). Try teaching again: open a video and let its comments load."
                 )),
@@ -545,6 +553,99 @@ impl Worker {
 
     /// All of my comments on one video (up to `max_pages` pages).
     async fn comments_on(
+        &mut self,
+        t: &template::RequestTemplate,
+        video: &str,
+        max_pages: usize,
+    ) -> Result<Vec<Item>> {
+        if !self.open_videos {
+            match self.comments_on_api(t, video, max_pages).await {
+                Err(e) if e.to_string().contains("empty answer") => {
+                    self.open_videos = true;
+                    self.log("TikTok does not answer the app's own request for comments. Switching to opening each video in the browser tab and reading the comments TikTok loads there (slower, a few seconds per video; the videos stay muted).");
+                }
+                r => return r,
+            }
+        }
+        self.comments_on_page(video, max_pages).await
+    }
+
+    /// Open the video in the TikTok tab and read the comment lists TikTok's
+    /// own page loads (scrolling the comments for more pages).
+    async fn comments_on_page(&mut self, video: &str, max_pages: usize) -> Result<Vec<Item>> {
+        let page = self.page()?;
+        let me = self.me();
+        let mut last = page.seq().await?;
+        // The name in the link does not matter, the video id does.
+        page.goto(&format!("https://www.tiktok.com/@_/video/{video}"))
+            .await?;
+        let step = Duration::from_millis(700);
+        let mut mine = vec![];
+        let mut pages = 0;
+        let mut idle = Duration::ZERO;
+        let mut clicked = false;
+        loop {
+            if *self.ctrl.borrow() == Control::Stop {
+                bail!("stopped by you");
+            }
+            tokio::time::sleep(step).await;
+            idle += step;
+            // During the page load the tab can't answer for a moment: just wait.
+            let Ok(mut got) = page.bodies(last).await else {
+                continue;
+            };
+            if page.captcha_visible().await.unwrap_or(false) {
+                self.wait_captcha().await?;
+                idle = Duration::ZERO;
+                continue;
+            }
+            got.sort_by_key(|b| b.seq);
+            let mut more = true;
+            let mut new_page = false;
+            for b in got {
+                last = last.max(b.seq);
+                if !b.url.contains(video) {
+                    continue;
+                }
+                if let Ok(p) = listing::parse_comment_page(&b.text, video, &me) {
+                    pages += 1;
+                    new_page = true;
+                    more = p.has_more && p.seen > 0;
+                    mine.extend(p.mine);
+                }
+            }
+            if new_page {
+                idle = Duration::ZERO;
+                if !more || pages >= max_pages.max(1) {
+                    break;
+                }
+                let _ = page.page_action("scrollComments").await;
+                continue;
+            }
+            if pages == 0 && !clicked && idle >= Duration::from_secs(6) {
+                clicked = true;
+                let _ = page.page_action("openComments").await;
+            }
+            if pages > 0 && idle.as_millis() % 2100 < 700 {
+                // Nudge again in case the first scroll came too early.
+                let _ = page.page_action("scrollComments").await;
+            }
+            if idle >= Duration::from_secs(14) {
+                if pages == 0 {
+                    bail!(
+                        "the video page showed no comments (deleted or private video, or comments turned off)"
+                    );
+                }
+                break; // no more pages came
+            }
+        }
+        // My comments can appear twice (inline reply preview + reply list).
+        let mut seen = HashSet::new();
+        mine.retain(|c: &Item| seen.insert(c.id.clone()));
+        Ok(mine)
+    }
+
+    async fn comments_on_api(
         &mut self,
         t: &template::RequestTemplate,
         video: &str,
@@ -696,6 +797,7 @@ impl Worker {
         let total = videos.len();
         let mut found = 0;
         let mut failed = 0;
+        let mut streak = 0;
         for (i, v) in videos.iter().enumerate() {
             if *self.ctrl.borrow() == Control::Stop {
                 self.log("Stopped by you. Press Find again to continue where it stopped.");
@@ -703,6 +805,7 @@ impl Worker {
             }
             match self.comments_on(&t, v, r.max_pages_per_video).await {
                 Ok(mine) => {
+                    streak = 0;
                     let n = mine.len();
                     let mut s = self.store.lock().unwrap();
                     found += s.add_comments(mine);
@@ -719,13 +822,10 @@ impl Worker {
                 }
                 Err(e) => {
                     failed += 1;
+                    streak += 1;
                     self.log(format!("  could not read the comments of video {v}: {e:#}"));
-                    if failed >= 3 && failed == i + 1 {
-                        self.log("The first videos all failed the same way, so this is not about single deleted videos — stopping. Please send the log file (Open log folder) so this can be fixed.");
-                        break;
-                    }
-                    if failed >= 20 && failed > i / 2 {
-                        self.log("Too many videos failed in a row — stopping. Check the browser window (logged out? captcha?) and press Find again.");
+                    if streak >= 30 {
+                        self.log("30 videos in a row failed — stopping. Check the browser window (logged out? captcha?) and press Find again; it continues where it stopped.");
                         break;
                     }
                 }
