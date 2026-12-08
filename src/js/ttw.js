@@ -18,17 +18,55 @@
 // No passwords, no cookies leave the browser.
 (() => {
   'use strict';
-  if (window.__TTW && window.__TTW.version) return;
+  // An older bridge from a previous app version is replaced.
+  if (window.__TTW && window.__TTW.version >= 4) return;
 
-  const VERSION = 1;
+  const VERSION = 4;
   const MAX_CAPTURES = 500;
   const PREVIEW_CHARS = 4000;
 
   // Requests we never care about (telemetry, media, static files).
-  const NOISE = /(\/log\/|\/monitor|\/web\/report|slardar|\/collect\b|\/v1\/list\b|mssdk|mcs\.|mon\.|webcast\/|\.(png|jpe?g|webp|gif|svg|css|js|mjs|woff2?|ttf|mp4|m3u8|ts|ico)(\?|$))/i;
+  const NOISE = /(\/video\/tos\/|\/log\/|\/monitor|\/web\/report|slardar|\/collect\b|\/v1\/list\b|mssdk|mcs\.|mon\.|webcast\/|\.(png|jpe?g|webp|gif|svg|css|js|mjs|woff2?|ttf|mp4|m3u8|ts|ico)(\?|$))/i;
   const TIKTOK_HOST = /(^|\.)(tiktok\.com|tiktokv\.com|tiktokw\.us|tiktokv\.us|tiktokv\.eu)$/i;
 
-  const state = { seq: 0, captures: [] };
+  // Sequence numbers are time-based (microsecond-ish), so they keep growing
+  // across page loads: the app remembers "everything after X" while you
+  // navigate, and a full page load must not restart the count at 0.
+  let counter = 0;
+  const nextSeq = () => Date.now() * 1000 + (counter++ % 1000);
+  const state = { captures: [], bodies: [] };
+
+  // Full answers of TikTok's own comment-list requests (the app reads your
+  // comments from them when it opens videos in this tab).
+  const BODY_URL = /\/api\/comment\/list\/(\?|$)/;
+  const MAX_BODIES = 40;
+  function keepBody(entry, text) {
+    if (!text || !BODY_URL.test(entry.url)) return;
+    state.bodies.push({ seq: entry.seq, url: entry.url, text });
+    if (state.bodies.length > MAX_BODIES) state.bodies.splice(0, state.bodies.length - MAX_BODIES);
+  }
+
+  // Captures also survive page loads in this tab (sessionStorage), so a click
+  // that navigates right after the request is not lost.
+  const STORE_KEY = '__ttw_caps';
+  const PERSIST_MAX = 150;
+  try {
+    const old = JSON.parse(sessionStorage.getItem(STORE_KEY) || '[]');
+    if (Array.isArray(old)) state.captures = old;
+  } catch (_) { /* storage unavailable */ }
+  let persistTimer = null;
+  function persist() {
+    if (persistTimer) return;
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      try {
+        const slim = state.captures.slice(-PERSIST_MAX).map((c) => Object.assign({}, c, {
+          response_preview: c.response_preview ? c.response_preview.slice(0, 1500) : c.response_preview,
+        }));
+        sessionStorage.setItem(STORE_KEY, JSON.stringify(slim));
+      } catch (_) { /* full or unavailable */ }
+    }, 250);
+  }
 
   const nativeFetch = window.fetch;
   const XHR = XMLHttpRequest.prototype;
@@ -80,11 +118,12 @@
   }
 
   function push(entry) {
-    entry.seq = ++state.seq;
+    entry.seq = nextSeq();
     entry.ts = Date.now();
     entry.page_url = location.href;
     state.captures.push(entry);
     if (state.captures.length > MAX_CAPTURES) state.captures.splice(0, state.captures.length - MAX_CAPTURES);
+    persist();
     return entry;
   }
 
@@ -109,7 +148,7 @@
     if (bodyPromise) bodyPromise.then((t) => { entry.body = t; });
     p.then((res) => {
       entry.status = res.status;
-      res.clone().text().then((t) => { entry.response_preview = t.slice(0, PREVIEW_CHARS); }).catch(() => {});
+      res.clone().text().then((t) => { entry.response_preview = t.slice(0, PREVIEW_CHARS); keepBody(entry, t); persist(); }).catch(() => {});
     }).catch((e) => { entry.status = 0; entry.response_preview = 'network error: ' + e; });
     return p;
   };
@@ -134,6 +173,8 @@
             const rt = this.responseType;
             const text = (rt === '' || rt === 'text') ? this.responseText : (rt === 'json' ? JSON.stringify(this.response) : '[' + rt + ' response]');
             entry.response_preview = String(text || '').slice(0, PREVIEW_CHARS);
+            keepBody(entry, String(text || ''));
+            persist();
           } catch (_) { /* ignore */ }
         });
       }
@@ -209,32 +250,139 @@
     const method = (req.method || 'GET').toUpperCase();
     const body = (method === 'GET' || method === 'HEAD') ? undefined : (req.body == null ? undefined : req.body);
 
-    if (req.transport === 'xhr') {
-      return await new Promise((resolve) => {
-        const x = new XMLHttpRequest();
-        x.open(method, url.href, true);
-        x.withCredentials = true;
-        for (const k of Object.keys(headers)) { try { x.setRequestHeader(k, headers[k]); } catch (_) { /* forbidden header */ } }
-        x.onloadend = () => resolve({ status: x.status, text: String(x.responseText || '').slice(0, max), error: x.status === 0 ? 'network error' : null });
-        x.send(body);
-      });
+    const once = (href) => {
+      if (req.transport === 'xhr') {
+        return new Promise((resolve) => {
+          const x = new XMLHttpRequest();
+          x.open(method, href, true);
+          x.withCredentials = true;
+          for (const k of Object.keys(headers)) { try { x.setRequestHeader(k, headers[k]); } catch (_) { /* forbidden header */ } }
+          x.onloadend = () => resolve({ status: x.status, text: String(x.responseText || '').slice(0, max), error: x.status === 0 ? 'network error' : null });
+          x.send(body);
+        });
+      }
+      return window.fetch(href, { method, headers, body, credentials: 'include' })
+        .then(async (res) => ({ status: res.status, text: (await res.text()).slice(0, max), error: null }))
+        .catch((e) => ({ status: 0, text: '', error: String(e) }));
+    };
+
+    let r = await once(url.href);
+    // Some endpoints (e.g. the comment list) are only answered when the
+    // request carries a fresh signature from TikTok's own page code, which the
+    // web app adds itself before sending. An empty 200 answer means it was
+    // missing: ask the page's signer, exactly like the web app does, and retry.
+    if (r.status === 200 && r.text === '' && !url.searchParams.has('X-Bogus')) {
+      const signed = pageSign(url.href);
+      if (signed) {
+        r = await once(signed);
+        r.signed = true;
+        if (r.status === 200 && r.text === '') r.error = 'empty answer, even when signed by the page';
+      } else {
+        r.error = 'empty answer and no page signer found';
+      }
     }
+    return r;
+  }
+
+  // TikTok's own signing function on the page (if present). Returns the URL
+  // with the signature parameters appended, or null.
+  function pageSign(href) {
     try {
-      const res = await window.fetch(url.href, { method, headers, body, credentials: 'include' });
-      const text = await res.text();
-      return { status: res.status, text: text.slice(0, max), error: null };
-    } catch (e) {
-      return { status: 0, text: '', error: String(e) };
+      const a = window.byted_acrawler;
+      if (!a || typeof a.frontierSign !== 'function') return null;
+      const out = a.frontierSign(href);
+      const u = new URL(href);
+      if (typeof out === 'string') u.searchParams.set('X-Bogus', out);
+      else if (out && typeof out === 'object') {
+        for (const k of Object.keys(out)) if (typeof out[k] === 'string') u.searchParams.set(k, out[k]);
+      } else return null;
+      return u.href;
+    } catch (_) {
+      return null;
     }
+  }
+
+  // ---- driving the tab (comment scan) -------------------------------------
+  // While the app opens videos one after another, keep them silent.
+  const QUIET_KEY = '__ttw_quiet_until';
+  function quiet() {
+    let until = 0;
+    try { until = Number(sessionStorage.getItem(QUIET_KEY) || 0); } catch (_) { /* ignore */ }
+    if (Date.now() > until) return;
+    for (const v of document.querySelectorAll('video, audio')) { try { v.muted = true; v.pause(); } catch (_) { /* ignore */ } }
+  }
+  setInterval(quiet, 500);
+
+  function goto(url) {
+    try { sessionStorage.setItem(QUIET_KEY, String(Date.now() + 120000)); } catch (_) { /* ignore */ }
+    setTimeout(() => { location.href = url; }, 30);
+    return true;
+  }
+
+  function bodies(since) {
+    return state.bodies.filter((b) => b.seq > since);
+  }
+
+  // Scroll the comment list (or the page) to the bottom so TikTok loads the next page.
+  function scrollComments() {
+    const all = Array.from(document.querySelectorAll('div, section, ul'));
+    let best = null, bestScore = -1;
+    for (const el of all) {
+      if (el.scrollHeight <= el.clientHeight + 20 || el.clientHeight < 50) continue;
+      const oy = getComputedStyle(el).overflowY;
+      if (oy !== 'auto' && oy !== 'scroll') continue;
+      const tag = ((el.getAttribute('data-e2e') || '') + ' ' + (el.className && el.className.baseVal === undefined ? el.className : '')).toLowerCase();
+      let score = el.querySelector('[data-e2e*="comment"]') ? 2 : 0;
+      if (tag.includes('comment')) score += 3;
+      if (score > bestScore) { best = el; bestScore = score; }
+    }
+    if (best) {
+      best.scrollTop = best.scrollHeight;
+      best.dispatchEvent(new Event('scroll'));
+      return 'list';
+    }
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    return 'page';
+  }
+
+  // If the comments are not shown yet, click the comments button.
+  function openComments() {
+    const el = document.querySelector('[data-e2e="comment-icon"], [data-e2e="browse-comment-icon"], [data-e2e*="comment-icon"], button[aria-label*="omment"]');
+    if (el) { el.click(); return 'clicked'; }
+    return 'none';
+  }
+
+  // What the tab shows right now (for the log when a video page shows no comments).
+  function diag(since) {
+    const api = state.captures.filter((c) => c.seq > since).map((c) => {
+      let p = c.url; try { p = new URL(c.url).pathname; } catch (_) { /* keep */ }
+      return c.method + ' ' + p + ' ' + (c.status == null ? '…' : c.status) + (c.response_preview === '' ? ' (empty)' : '');
+    });
+    const e2e = Array.from(new Set(Array.from(document.querySelectorAll('[data-e2e]')).map((e) => e.getAttribute('data-e2e')).filter((n) => /comment|error|unavailable|not-found|browse/i.test(n)))).slice(0, 15);
+    return {
+      href: location.href,
+      title: document.title,
+      visible: document.visibilityState,
+      focused: document.hasFocus(),
+      comment_elements: document.querySelectorAll('[data-e2e*="comment"]').length,
+      e2e,
+      requests: api.slice(-25),
+      text: (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 160),
+    };
   }
 
   window.__TTW = Object.freeze({
     version: VERSION,
-    seq: () => state.seq,
+    seq: () => Date.now() * 1000 - 1,
     since: (seq) => state.captures.filter((c) => c.seq > seq),
     whoami,
     send,
     captcha: captchaVisible,
     location: () => location.href,
+    goto,
+    bodies,
+    scrollComments,
+    openComments,
+    diag,
   });
 })();

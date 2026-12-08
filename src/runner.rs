@@ -38,6 +38,12 @@ pub fn classify(r: &RawResponse) -> Outcome {
     {
         return Outcome::Failed(format!("network: {e}"));
     }
+    // The bridge noticed an empty answer it could not fix (see ttw.js).
+    if let Some(e) = &r.error
+        && r.text.trim().is_empty()
+    {
+        return Outcome::Failed(e.clone());
+    }
     let lower = r.text.to_ascii_lowercase();
     if lower.contains("captcha")
         || lower.contains("\"verify_event\"")
@@ -198,7 +204,7 @@ pub async fn run(
             }
             first = false;
             let item = queue.pop_front().expect("checked non-empty");
-            let req = template.prepare(&item.id);
+            let req = template.prepare_item(&item);
             let p = page.clone();
             inflight.spawn(async move {
                 let outcome = match p.send(&req).await {
@@ -360,6 +366,7 @@ mod tests {
             status: 200,
             text: r#"{"status_code":0}"#.into(),
             error: None,
+            signed: false,
         }
     }
     fn r429() -> RawResponse {
@@ -367,6 +374,7 @@ mod tests {
             status: 429,
             text: String::new(),
             error: None,
+            signed: false,
         }
     }
     fn bad() -> RawResponse {
@@ -374,6 +382,7 @@ mod tests {
             status: 200,
             text: r#"{"status_code":8,"status_msg":"no"}"#.into(),
             error: None,
+            signed: false,
         }
     }
     fn captcha() -> RawResponse {
@@ -381,6 +390,7 @@ mod tests {
             status: 200,
             text: r#"{"code":"captcha required"}"#.into(),
             error: None,
+            signed: false,
         }
     }
 
@@ -441,6 +451,7 @@ mod tests {
             url: String::new(),
             position: pos,
             create_time: None,
+            parent_id: None,
         }
     }
 
@@ -597,7 +608,11 @@ mod tests {
         // Restart with the same selection: done ids are filtered out by build_queue.
         let all: Vec<Item> = ids.iter().enumerate().map(|(i, id)| item(id, i)).collect();
         let done = st.lock().unwrap().done(ActionKind::RemoveRepost);
-        let q = crate::selection::build_queue(&all, &Default::default(), &done);
+        let newest_first = crate::selection::Selection {
+            order: crate::selection::Order::NewestFirst,
+            ..Default::default()
+        };
+        let q = crate::selection::build_queue(&all, &newest_first, &done);
         assert_eq!(
             q.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
             ["22222222", "33333333"]
@@ -683,7 +698,8 @@ mod tests {
             classify(&RawResponse {
                 status: 200,
                 text: r#"{"status_code":1,"status_msg":"Too frequent, try again later"}"#.into(),
-                error: None
+                error: None,
+                signed: false
             }),
             Outcome::RateLimited(_)
         ));
@@ -691,7 +707,8 @@ mod tests {
             classify(&RawResponse {
                 status: 200,
                 text: String::new(),
-                error: None
+                error: None,
+                signed: false
             }),
             Outcome::Ok
         );
@@ -699,7 +716,8 @@ mod tests {
             classify(&RawResponse {
                 status: 0,
                 text: String::new(),
-                error: Some("x".into())
+                error: Some("x".into()),
+                signed: false
             }),
             Outcome::Failed(_)
         ));
