@@ -127,6 +127,8 @@ struct Worker {
     /// How comments are read: replaying the learned request, or (when TikTok
     /// does not answer that) opening each video in the tab.
     open_videos: bool,
+    /// How many "no comments" pages were described in the log already.
+    diag_logged: usize,
 }
 
 /// Start the worker thread. `repaint` wakes the window when events arrive.
@@ -173,6 +175,7 @@ pub fn spawn(
                     log_file,
                     signer_noted: false,
                     open_videos: false,
+                    diag_logged: 0,
                 };
                 w.log(format!(
                     "TikTok Wiper {} started. Data folder: {}",
@@ -576,6 +579,7 @@ impl Worker {
         let page = self.page()?;
         let me = self.me();
         let mut last = page.seq().await?;
+        let started = last;
         // The name in the link does not matter, the video id does.
         page.goto(&format!("https://www.tiktok.com/@_/video/{video}"))
             .await?;
@@ -632,6 +636,12 @@ impl Worker {
             }
             if idle >= Duration::from_secs(14) {
                 if pages == 0 {
+                    if self.diag_logged < 3 {
+                        self.diag_logged += 1;
+                        if let Ok(d) = page.diag(started).await {
+                            self.log(format!("  what the tab shows: {d}"));
+                        }
+                    }
                     bail!(
                         "the video page showed no comments (deleted or private video, or comments turned off)"
                     );

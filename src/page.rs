@@ -42,6 +42,10 @@ pub trait TikTokPage: Send + Sync {
     async fn page_action(&self, _name: &str) -> Result<String> {
         Ok(String::new())
     }
+    /// A short description of what the tab shows (for the log).
+    async fn diag(&self, _since: u64) -> Result<serde_json::Value> {
+        Ok(serde_json::Value::Null)
+    }
 }
 
 /// Something that can evaluate a JavaScript expression in the TikTok tab
@@ -99,6 +103,9 @@ impl<T: JsEval> TikTokPage for T {
             bail!("bad page action {name:?}");
         }
         call(self, &format!("window.__TTW.{name}()")).await
+    }
+    async fn diag(&self, since: u64) -> Result<serde_json::Value> {
+        call(self, &format!("window.__TTW.diag({since})")).await
     }
 }
 

@@ -19,9 +19,9 @@
 (() => {
   'use strict';
   // An older bridge from a previous app version is replaced.
-  if (window.__TTW && window.__TTW.version >= 3) return;
+  if (window.__TTW && window.__TTW.version >= 4) return;
 
-  const VERSION = 3;
+  const VERSION = 4;
   const MAX_CAPTURES = 500;
   const PREVIEW_CHARS = 4000;
 
@@ -352,6 +352,25 @@
     return 'none';
   }
 
+  // What the tab shows right now (for the log when a video page shows no comments).
+  function diag(since) {
+    const api = state.captures.filter((c) => c.seq > since).map((c) => {
+      let p = c.url; try { p = new URL(c.url).pathname; } catch (_) { /* keep */ }
+      return c.method + ' ' + p + ' ' + (c.status == null ? '…' : c.status) + (c.response_preview === '' ? ' (empty)' : '');
+    });
+    const e2e = Array.from(new Set(Array.from(document.querySelectorAll('[data-e2e]')).map((e) => e.getAttribute('data-e2e')).filter((n) => /comment|error|unavailable|not-found|browse/i.test(n)))).slice(0, 15);
+    return {
+      href: location.href,
+      title: document.title,
+      visible: document.visibilityState,
+      focused: document.hasFocus(),
+      comment_elements: document.querySelectorAll('[data-e2e*="comment"]').length,
+      e2e,
+      requests: api.slice(-25),
+      text: (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 160),
+    };
+  }
+
   window.__TTW = Object.freeze({
     version: VERSION,
     seq: () => Date.now() * 1000 - 1,
@@ -364,5 +383,6 @@
     bodies,
     scrollComments,
     openComments,
+    diag,
   });
 })();

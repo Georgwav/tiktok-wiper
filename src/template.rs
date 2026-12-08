@@ -17,7 +17,13 @@ pub const VIDEO_PLACEHOLDER: &str = "{{VIDEO_ID}}";
 
 /// Query parameters that are signatures. They are removed before replay so the
 /// page's own JS signs the request again.
-const SIGNATURE_PARAMS: &[&str] = &["x-bogus", "x-gnarly", "_signature", "x-tt-params"];
+const SIGNATURE_PARAMS: &[&str] = &[
+    "x-bogus",
+    "x-gnarly",
+    "x-dynosaur",
+    "_signature",
+    "x-tt-params",
+];
 
 /// Headers we never replay (signatures, or headers the browser sets itself).
 const STRIP_HEADERS: &[&str] = &[
@@ -195,7 +201,9 @@ impl RequestTemplate {
         PreparedRequest {
             transport: self.transport.clone(),
             method: self.method.clone(),
-            url: f(&self.url),
+            // Templates learned before a new signature name was known still carry
+            // an old, stale signature: never replay one.
+            url: strip_signature_params(&f(&self.url)),
             headers: self.headers.clone(),
             body: self.body.as_deref().map(f),
             max_text: 20_000,
@@ -218,7 +226,11 @@ impl RequestTemplate {
             Ok(mut u) => {
                 let mut pairs: Vec<(String, String)> = u
                     .query_pairs()
-                    .filter(|(k, _)| k != "cursor" && !(count.is_some() && k == "count"))
+                    .filter(|(k, _)| {
+                        k != "cursor"
+                            && !(count.is_some() && k == "count")
+                            && !SIGNATURE_PARAMS.contains(&k.to_ascii_lowercase().as_str())
+                    })
                     .map(|(k, v)| (k.into_owned(), v.into_owned()))
                     .collect();
                 pairs.push(("cursor".into(), cursor.into()));
@@ -583,6 +595,37 @@ mod tests {
 
     const VID: &str = "7300000000000000009";
     const CID: &str = "7400000000000000123";
+
+    #[test]
+    fn stale_signatures_are_never_replayed() {
+        // A template saved before "X-Dynosaur" was known still contains one.
+        let mut t = templatize_list(
+            ActionKind::ListComments,
+            &cap(
+                "GET",
+                "https://www.tiktok.com/api/comment/list/?aweme_id={{VIDEO_ID}}&cursor=0",
+                None,
+                "",
+            ),
+        );
+        t.url = "https://www.tiktok.com/api/comment/list/?aweme_id={{VIDEO_ID}}&count=20&cursor=140&X-Dynosaur=abc%3D%3D&msToken=m".into();
+        let p = t.prepare_comments_page("7300000000000000555", "0");
+        assert_eq!(
+            p.url,
+            "https://www.tiktok.com/api/comment/list/?aweme_id=7300000000000000555&count=20&msToken=m&cursor=0"
+        );
+        t.url = "https://www.tiktok.com/api/comment/delete/?aweme_id={{VIDEO_ID}}&X-Dynosaur=abc"
+            .into();
+        let item = Item {
+            id: "1".into(),
+            parent_id: Some("7300000000000000555".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            t.prepare_item(&item).url,
+            "https://www.tiktok.com/api/comment/delete/?aweme_id=7300000000000000555"
+        );
+    }
 
     #[test]
     fn delete_comment_template_has_both_ids() {
