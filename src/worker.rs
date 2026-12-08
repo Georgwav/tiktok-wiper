@@ -269,7 +269,7 @@ impl Worker {
             ));
         } else {
             self.log(format!(
-                "Starting {} with its own TikTok Wiper profile…",
+                "No browser window from this app is open — starting {} with its own TikTok Wiper profile…",
                 b.name
             ));
             browser::launch(&b, &self.paths.profiles(), port)?;
