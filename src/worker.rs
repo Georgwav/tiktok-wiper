@@ -476,8 +476,7 @@ impl Worker {
                     p.mine.len()
                 )),
                 Err(e) if e.to_string().contains("empty answer") => {
-                    self.open_videos = true;
-                    self.log("  TikTok does not answer this request when the app sends it. No problem: to find your comments the app will open each video in the browser tab and read the comments TikTok loads there (slower, a few seconds per video).");
+                    self.log("  test read: TikTok sends an EMPTY answer when the app asks for a video's comments. TikTok only answers that request with its own fresh signatures, so the fast reposts-style scan can't read comments yet.");
                 }
                 Err(e) => self.log(format!(
                     "  test read FAILED ({e:#}). Try teaching again: open a video and let its comments load."
@@ -583,9 +582,18 @@ impl Worker {
     ) -> Result<Vec<Item>> {
         if !self.open_videos {
             match self.comments_on_api(t, video, max_pages).await {
-                Err(e) if e.to_string().contains("empty answer") => {
+                Err(e)
+                    if e.to_string().contains("empty answer")
+                        && self
+                            .store
+                            .lock()
+                            .unwrap()
+                            .data
+                            .settings
+                            .open_videos_fallback =>
+                {
                     self.open_videos = true;
-                    self.log("TikTok does not answer the app's own request for comments. Switching to opening each video in the browser tab and reading the comments TikTok loads there (slower, a few seconds per video; the videos stay muted).");
+                    self.log("TikTok does not answer the app's own request for comments. Switching to opening each video in the browser tab (slow).");
                 }
                 r => return r,
             }
@@ -854,6 +862,10 @@ impl Worker {
                     failed += 1;
                     streak += 1;
                     self.log(format!("  could not read the comments of video {v}: {e:#}"));
+                    if failed >= 2 && failed == i + 1 && e.to_string().contains("empty answer") {
+                        self.log("TikTok answers the app's comment requests with nothing (it only answers its own signed ones) — stopping instead of wasting time.");
+                        break;
+                    }
                     if streak >= 30 {
                         self.log("30 videos in a row failed — stopping. Check the browser window (logged out? captcha?) and press Find again; it continues where it stopped.");
                         break;

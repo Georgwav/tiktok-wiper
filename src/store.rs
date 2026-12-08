@@ -23,6 +23,10 @@ pub struct Settings {
     /// Start the browser and connect as soon as the app opens.
     #[serde(default = "yes")]
     pub auto_connect: bool,
+    /// When TikTok won't answer the app's comment-list request: open every
+    /// video in the tab instead (slow, captcha-prone). Off by default.
+    #[serde(default)]
+    pub open_videos_fallback: bool,
 }
 
 fn yes() -> bool {
@@ -40,6 +44,7 @@ impl Default for Settings {
             selection: Selection::default(),
             comment_videos: String::new(),
             auto_connect: true,
+            open_videos_fallback: false,
         }
     }
 }

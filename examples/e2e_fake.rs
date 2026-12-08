@@ -120,6 +120,9 @@ fn main() {
 
     let store = Arc::new(Mutex::new(Store::open(paths.state()).unwrap()));
     store.lock().unwrap().data.settings.debug_port = PORT;
+    // The fake TikTok, like the real one, does not answer the app's own
+    // comment-list request: exercise the open-each-video fallback here.
+    store.lock().unwrap().data.settings.open_videos_fallback = true;
     let h = worker::spawn(paths.clone(), store.clone(), Arc::new(|| {}));
 
     println!("== connect + login ({kind})");
