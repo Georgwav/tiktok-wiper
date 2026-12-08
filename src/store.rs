@@ -17,6 +17,16 @@ pub struct Settings {
     pub delay_ms: u64,
     pub dry_run: bool,
     pub selection: Selection,
+    /// The video links in "Find your comments" (so they survive a restart).
+    #[serde(default)]
+    pub comment_videos: String,
+    /// Start the browser and connect as soon as the app opens.
+    #[serde(default = "yes")]
+    pub auto_connect: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -28,6 +38,8 @@ impl Default for Settings {
             delay_ms: 400,
             dry_run: true,
             selection: Selection::default(),
+            comment_videos: String::new(),
+            auto_connect: true,
         }
     }
 }
@@ -240,6 +252,23 @@ mod tests {
         let l = &s.data.last_list[&ActionKind::ListComments];
         let order: Vec<_> = l.iter().map(|i| (i.id.as_str(), i.position)).collect();
         assert_eq!(order, [("2", 0), ("3", 1), ("1", 2)]);
+    }
+
+    #[test]
+    fn state_from_older_versions_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("state.json");
+        std::fs::write(
+            &p,
+            r#"{"version":1,"settings":{"browser_name":"Zen","debug_port":9333,"concurrency":3,"delay_ms":0,"dry_run":true,
+                "selection":{"order":"OldestFirst","range":{"SkipLatest":250},"exclude":[]}},
+                "done":{"remove_repost":["1"]}}"#,
+        )
+        .unwrap();
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.done(ActionKind::RemoveRepost).len(), 1, "progress kept");
+        assert!(s.data.settings.auto_connect);
+        assert!(s.data.settings.comment_videos.is_empty());
     }
 
     #[test]

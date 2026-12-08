@@ -98,6 +98,13 @@ impl App {
             .as_ref()
             .and_then(|n| browsers.iter().position(|b| &b.name == n))
             .unwrap_or(0);
+        // Used before? Start (or reconnect to) the browser right away: one less click.
+        if s.auto_connect
+            && s.browser_name.is_some()
+            && let Some(b) = browsers.get(browser_idx)
+        {
+            let _ = h.cmd.send(Cmd::Launch(b.clone()));
+        }
         let (range_kind, range_n, date_text) = match s.selection.range {
             Range::All => (RangeKind::All, 100, String::new()),
             Range::SkipLatest(n) => (RangeKind::SkipLatest, n, String::new()),
@@ -150,8 +157,12 @@ impl App {
             snapshot: Snapshot::default(),
             recent: VecDeque::new(),
             verify: None,
-            tab: Tab::Reposts,
-            scan_text: String::new(),
+            tab: if s.comment_videos.trim().is_empty() {
+                Tab::Reposts
+            } else {
+                Tab::Comments
+            },
+            scan_text: s.comment_videos.clone(),
             scan_backups: false,
             scan_rescan: false,
             scan_pages: 30,
@@ -293,6 +304,7 @@ impl App {
         if let Ok(sel) = self.selection() {
             s.data.settings.selection = sel;
         }
+        s.data.settings.comment_videos = self.scan_text.clone();
         let _ = s.save();
     }
 
@@ -591,6 +603,7 @@ impl App {
                 .clicked()
             {
                 self.scan_progress = (0, 0, 0);
+                self.save_settings();
                 let _ = self.h.ctrl.send(Control::Run);
                 self.send(Cmd::ScanComments(ScanRequest {
                     videos: pasted.iter().cloned().collect(),
@@ -1002,6 +1015,7 @@ impl App {
                     .push_str(&format!("https://www.tiktok.com/video/{id}"));
             }
             self.tab = Tab::Comments;
+            self.save_settings();
             self.log(format!(
                 "From {name}: {} new video(s) with your comments added to step 4.{}",
                 new.len(),

@@ -210,6 +210,24 @@ const FIREFOX_PREFS: &[(&str, &str)] = &[
     ("browser.tabs.warnOnClose", "false"),
 ];
 
+/// Quit the browser that runs with the app's own profile (and only that one:
+/// it is found by its profile folder, so your everyday browser is untouched).
+pub fn quit_app_browser(b: &BrowserInfo, profile_root: &Path) {
+    let profile = profile_root.join(&b.id);
+    #[cfg(unix)]
+    {
+        let pattern = regex::escape(&profile.to_string_lossy());
+        let _ = Command::new("pkill")
+            .arg("-f")
+            .arg(pattern)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    let _ = profile;
+}
+
 /// Launch the browser with its own profile and the debugging port.
 /// The browser is NOT killed when the app exits, so your session survives.
 pub fn launch(b: &BrowserInfo, profile_root: &Path, port: u16) -> Result<Child> {

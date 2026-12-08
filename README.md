@@ -21,6 +21,11 @@ A small desktop app (Rust, one window) that cleans up **your own** public TikTok
 > may get your account rate-limited or restricted, and **can break at any time** when TikTok changes its website.
 > Removals cannot be undone by the app. **Use at your own risk.** Provided "as is", without warranty (MIT license).
 
+## Start (the easy way)
+
+macOS: double-click **`start.command`** in the tiktok-wiper folder. It updates the app, starts it, and the app
+starts its Zen window and connects by itself. Linux: run `./start.sh`.
+
 ## Safety & privacy
 
 - It only acts on **the account that is logged in** in the browser window it opened.

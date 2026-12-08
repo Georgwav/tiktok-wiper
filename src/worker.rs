@@ -283,7 +283,27 @@ impl Worker {
             ));
             browser::launch(&b, &self.paths.profiles(), port)?;
         }
-        self.connect(b.engine, BidiOptions::default()).await
+        match self.connect(b.engine, BidiOptions::default()).await {
+            // Zen keeps the previous app run's connection and refuses a new one:
+            // restart the app's own Zen window (your TikTok login is kept).
+            Err(e) if e.to_string().contains("another remote-control session") => {
+                self.log(format!(
+                    "{} is still attached to the app's previous run — restarting its window (your TikTok login stays)…",
+                    b.name
+                ));
+                browser::quit_app_browser(&b, &self.paths.profiles());
+                for _ in 0..40 {
+                    if !browser::port_open(port) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                browser::launch(&b, &self.paths.profiles(), port)?;
+                self.connect(b.engine, BidiOptions::default()).await
+            }
+            r => r,
+        }
     }
 
     async fn connect(&mut self, engine: Engine, opts: BidiOptions) -> Result<()> {
