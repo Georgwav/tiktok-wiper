@@ -121,6 +121,9 @@ pub struct RawResponse {
     pub text: String,
     #[serde(default)]
     pub error: Option<String>,
+    /// The page's own signer had to sign it (see ttw.js `pageSign`).
+    #[serde(default)]
+    pub signed: bool,
 }
 
 /// Who is logged in, as read from the page.

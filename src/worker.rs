@@ -123,6 +123,7 @@ struct Worker {
     ctrl: watch::Receiver<Control>,
     last_run_ids: Vec<String>,
     log_file: Option<std::fs::File>,
+    signer_noted: bool,
 }
 
 /// Start the worker thread. `repaint` wakes the window when events arrive.
@@ -167,6 +168,7 @@ pub fn spawn(
                     ctrl: ctrl_rx,
                     last_run_ids: vec![],
                     log_file,
+                    signer_noted: false,
                 };
                 w.log(format!(
                     "TikTok Wiper {} started. Data folder: {}",
@@ -502,7 +504,7 @@ impl Worker {
     }
 
     async fn fetch_comments(
-        &self,
+        &mut self,
         t: &template::RequestTemplate,
         video: &str,
         cursor: &str,
@@ -516,6 +518,18 @@ impl Worker {
         }
         if resp.status != 200 {
             bail!("HTTP {} {}", resp.status, resp.error.unwrap_or_default());
+        }
+        if resp.text.trim().is_empty() {
+            bail!(
+                "TikTok sent an empty answer{}",
+                resp.error.map(|e| format!(" ({e})")).unwrap_or_default()
+            );
+        }
+        if resp.signed && !self.signer_noted {
+            self.signer_noted = true;
+            (self.out)(Ev::Log(
+                "  (TikTok wanted a fresh signature for this request; the page's own signer added it)".into(),
+            ));
         }
         let p = listing::parse_comment_page(&resp.text, video, &self.me())
             .with_context(|| format!("answer was: {:.200}", resp.text))?;
@@ -559,7 +573,9 @@ impl Worker {
                 }
                 Err(e) => {
                     errors += 1;
-                    if errors > 4 {
+                    // An empty answer does not get better by waiting.
+                    let empty = e.to_string().contains("empty answer");
+                    if errors > 4 || (empty && errors > 1) {
                         return Err(e);
                     }
                     let wait = 2u64.pow(errors) * 2;
@@ -704,6 +720,10 @@ impl Worker {
                 Err(e) => {
                     failed += 1;
                     self.log(format!("  could not read the comments of video {v}: {e:#}"));
+                    if failed >= 3 && failed == i + 1 {
+                        self.log("The first videos all failed the same way, so this is not about single deleted videos — stopping. Please send the log file (Open log folder) so this can be fixed.");
+                        break;
+                    }
                     if failed >= 20 && failed > i / 2 {
                         self.log("Too many videos failed in a row — stopping. Check the browser window (logged out? captcha?) and press Find again.");
                         break;

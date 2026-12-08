@@ -38,6 +38,12 @@ pub fn classify(r: &RawResponse) -> Outcome {
     {
         return Outcome::Failed(format!("network: {e}"));
     }
+    // The bridge noticed an empty answer it could not fix (see ttw.js).
+    if let Some(e) = &r.error
+        && r.text.trim().is_empty()
+    {
+        return Outcome::Failed(e.clone());
+    }
     let lower = r.text.to_ascii_lowercase();
     if lower.contains("captcha")
         || lower.contains("\"verify_event\"")
@@ -360,6 +366,7 @@ mod tests {
             status: 200,
             text: r#"{"status_code":0}"#.into(),
             error: None,
+            signed: false,
         }
     }
     fn r429() -> RawResponse {
@@ -367,6 +374,7 @@ mod tests {
             status: 429,
             text: String::new(),
             error: None,
+            signed: false,
         }
     }
     fn bad() -> RawResponse {
@@ -374,6 +382,7 @@ mod tests {
             status: 200,
             text: r#"{"status_code":8,"status_msg":"no"}"#.into(),
             error: None,
+            signed: false,
         }
     }
     fn captcha() -> RawResponse {
@@ -381,6 +390,7 @@ mod tests {
             status: 200,
             text: r#"{"code":"captcha required"}"#.into(),
             error: None,
+            signed: false,
         }
     }
 
@@ -688,7 +698,8 @@ mod tests {
             classify(&RawResponse {
                 status: 200,
                 text: r#"{"status_code":1,"status_msg":"Too frequent, try again later"}"#.into(),
-                error: None
+                error: None,
+                signed: false
             }),
             Outcome::RateLimited(_)
         ));
@@ -696,7 +707,8 @@ mod tests {
             classify(&RawResponse {
                 status: 200,
                 text: String::new(),
-                error: None
+                error: None,
+                signed: false
             }),
             Outcome::Ok
         );
@@ -704,7 +716,8 @@ mod tests {
             classify(&RawResponse {
                 status: 0,
                 text: String::new(),
-                error: Some("x".into())
+                error: Some("x".into()),
+                signed: false
             }),
             Outcome::Failed(_)
         ));

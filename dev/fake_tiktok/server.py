@@ -20,7 +20,11 @@ PAGE = """<!doctype html><html><body>
 <script>
 // Simulates TikTok's signer: wraps fetch and adds X-Bogus to every API call.
 const f = window.fetch;
-window.fetch = function(u, init) { u = String(u); if (u.includes('/api/') || u.includes('/tiktok/')) u += (u.includes('?')?'&':'?') + 'X-Bogus=SIGNED' + Math.floor(Math.random()*1000); return f.call(this, u, init); };
+// Like real TikTok, the comment list is NOT signed by a fetch hook: the web app
+// signs it explicitly with byted_acrawler.frontierSign before sending.
+window.fetch = function(u, init) { u = String(u); if ((u.includes('/api/') || u.includes('/tiktok/')) && !u.includes('/api/comment/list') && !u.includes('X-Bogus')) u += (u.includes('?')?'&':'?') + 'X-Bogus=SIGNED' + Math.floor(Math.random()*1000); return f.call(this, u, init); };
+window.byted_acrawler = { frontierSign: (url) => ({ 'X-Bogus': 'FRONTIER' + Math.floor(Math.random()*1000) }) };
+function appFetch(u) { const s = window.byted_acrawler.frontierSign(location.origin + u); return fetch(u + '&X-Bogus=' + s['X-Bogus']); }
 // Like the real site, opening your profile is a full page load (a new document).
 function openReposts() { location.href = '/@testuser?tab=reposts'; }
 async function loadReposts() { await fetch('/api/repost/item_list/?secUid=SEC123&count=3&cursor=0&msToken=abc', {credentials:'include'}); }
@@ -30,7 +34,7 @@ new EventSource('/__events').onmessage = (e) => { try { eval(e.data); } catch (e
 // Opening a video is a full page load; its comments load right after.
 function openVideo(id) { location.href = '/@creator/video/' + id; }
 const vm = location.pathname.match(/\/video\/(\d+)/);
-if (vm) setTimeout(() => fetch('/api/comment/list/?aweme_id=' + vm[1] + '&count=3&cursor=0&aid=1988'), 300);
+if (vm) setTimeout(() => appFetch('/api/comment/list/?aweme_id=' + vm[1] + '&count=3&cursor=0&aid=1988'), 300);
 async function deleteComment(cid, vid) { history.pushState({}, '', '/@creator/video/' + vid); await fetch('/api/comment/delete/?aweme_id=' + vid + '&aid=1988', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:'cid=' + cid + '&aweme_id=' + vid}); }
 async function unrepost(id) { history.pushState({}, '', '/@someone/video/' + id); await fetch('/tiktok/v1/upvote/delete?item_id=' + id + '&aid=1988', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded','tt-csrf-token':'x'}, body:'item_id=' + id}); }
 </script></body></html>"""
@@ -49,7 +53,9 @@ class H(http.server.BaseHTTPRequestHandler):
             LOG.append(('COMMENTS', self.path)); signed = 'X-Bogus' in q
             vid = q.get('aweme_id',[''])[0]; cur = int(q.get('cursor',['0'])[0]); n = int(q.get('count',['20'])[0])
             allc = COMMENTS.get(vid, []); page = allc[cur:cur+n]
-            self.send_json({"status_code":0 if signed else 10000, "comments": page or None, "cursor": cur+n, "has_more": 1 if cur+n < len(allc) else 0, "total": len(allc)})
+            if not signed:  # real TikTok answers an empty body here
+                self.send_response(200); self.send_header('content-length','0'); self.end_headers(); return
+            self.send_json({"status_code":0, "comments": page or None, "cursor": cur+n, "has_more": 1 if cur+n < len(allc) else 0, "total": len(allc)})
         elif u.path == '/__events':
             self.send_response(200); self.send_header('content-type','text/event-stream'); self.send_header('cache-control','no-cache'); self.end_headers()
             try:

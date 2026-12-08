@@ -18,9 +18,10 @@
 // No passwords, no cookies leave the browser.
 (() => {
   'use strict';
-  if (window.__TTW && window.__TTW.version) return;
+  // An older bridge from a previous app version is replaced.
+  if (window.__TTW && window.__TTW.version >= 2) return;
 
-  const VERSION = 1;
+  const VERSION = 2;
   const MAX_CAPTURES = 500;
   const PREVIEW_CHARS = 4000;
 
@@ -238,22 +239,54 @@
     const method = (req.method || 'GET').toUpperCase();
     const body = (method === 'GET' || method === 'HEAD') ? undefined : (req.body == null ? undefined : req.body);
 
-    if (req.transport === 'xhr') {
-      return await new Promise((resolve) => {
-        const x = new XMLHttpRequest();
-        x.open(method, url.href, true);
-        x.withCredentials = true;
-        for (const k of Object.keys(headers)) { try { x.setRequestHeader(k, headers[k]); } catch (_) { /* forbidden header */ } }
-        x.onloadend = () => resolve({ status: x.status, text: String(x.responseText || '').slice(0, max), error: x.status === 0 ? 'network error' : null });
-        x.send(body);
-      });
+    const once = (href) => {
+      if (req.transport === 'xhr') {
+        return new Promise((resolve) => {
+          const x = new XMLHttpRequest();
+          x.open(method, href, true);
+          x.withCredentials = true;
+          for (const k of Object.keys(headers)) { try { x.setRequestHeader(k, headers[k]); } catch (_) { /* forbidden header */ } }
+          x.onloadend = () => resolve({ status: x.status, text: String(x.responseText || '').slice(0, max), error: x.status === 0 ? 'network error' : null });
+          x.send(body);
+        });
+      }
+      return window.fetch(href, { method, headers, body, credentials: 'include' })
+        .then(async (res) => ({ status: res.status, text: (await res.text()).slice(0, max), error: null }))
+        .catch((e) => ({ status: 0, text: '', error: String(e) }));
+    };
+
+    let r = await once(url.href);
+    // Some endpoints (e.g. the comment list) are only answered when the
+    // request carries a fresh signature from TikTok's own page code, which the
+    // web app adds itself before sending. An empty 200 answer means it was
+    // missing: ask the page's signer, exactly like the web app does, and retry.
+    if (r.status === 200 && r.text === '' && !url.searchParams.has('X-Bogus')) {
+      const signed = pageSign(url.href);
+      if (signed) {
+        r = await once(signed);
+        r.signed = true;
+      } else {
+        r.error = 'empty answer and no page signer found';
+      }
     }
+    return r;
+  }
+
+  // TikTok's own signing function on the page (if present). Returns the URL
+  // with the signature parameters appended, or null.
+  function pageSign(href) {
     try {
-      const res = await window.fetch(url.href, { method, headers, body, credentials: 'include' });
-      const text = await res.text();
-      return { status: res.status, text: text.slice(0, max), error: null };
-    } catch (e) {
-      return { status: 0, text: '', error: String(e) };
+      const a = window.byted_acrawler;
+      if (!a || typeof a.frontierSign !== 'function') return null;
+      const out = a.frontierSign(href);
+      const u = new URL(href);
+      if (typeof out === 'string') u.searchParams.set('X-Bogus', out);
+      else if (out && typeof out === 'object') {
+        for (const k of Object.keys(out)) if (typeof out[k] === 'string') u.searchParams.set(k, out[k]);
+      } else return null;
+      return u.href;
+    } catch (_) {
+      return null;
     }
   }
 
