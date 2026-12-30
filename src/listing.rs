@@ -1,7 +1,7 @@
 //! Reading lists (reposts) by replaying the learned list request with a cursor.
 
 use crate::model::Item;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +80,13 @@ pub fn parse_list_page(text: &str, position_offset: usize) -> Result<ListPage> {
         .map(|h| h.as_bool().unwrap_or_else(|| h.as_i64().unwrap_or(0) != 0))
         .unwrap_or(false);
     let next_cursor = first(&v, &["cursor", "max_cursor", "next_cursor"]).and_then(s);
+    // `{}` or some unrelated JSON is a hiccup, not "you have no reposts".
+    if status_code(&v) == 0
+        && first(&v, &["itemList", "item_list", "aweme_list", "items"]).is_none()
+        && first(&v, &["hasMore", "has_more"]).is_none()
+    {
+        bail!("the answer contains no list");
+    }
     Ok(ListPage {
         items,
         next_cursor,
@@ -260,6 +267,63 @@ pub fn merge(
     added
 }
 
+/// What to do after a list page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// TikTok says this was the last page.
+    Done,
+    /// Read the page at `Pager::cursor` (the next one, or the same one again).
+    Read,
+    /// TikTok says there is more but does not hand it out.
+    GiveUp,
+}
+
+/// Walks through a list. TikTok sometimes answers a page with nothing new on
+/// it although more pages follow, so only `hasMore = false` ends the list.
+#[derive(Debug, Clone)]
+pub struct Pager {
+    pub cursor: String,
+    barren: u32,
+    pages: u32,
+}
+
+impl Default for Pager {
+    fn default() -> Self {
+        Self {
+            cursor: "0".into(),
+            barren: 0,
+            pages: 0,
+        }
+    }
+}
+
+impl Pager {
+    /// Pages in a row without anything new before giving up.
+    const MAX_BARREN: u32 = 5;
+    const MAX_PAGES: u32 = 2000;
+
+    /// `added` = how many items of the page were new.
+    pub fn step(&mut self, added: usize, has_more: bool, next: Option<String>) -> Step {
+        self.pages += 1;
+        if !has_more {
+            return Step::Done;
+        }
+        self.barren = if added == 0 { self.barren + 1 } else { 0 };
+        if self.barren >= Self::MAX_BARREN || self.pages >= Self::MAX_PAGES {
+            return Step::GiveUp;
+        }
+        if let Some(n) = next.filter(|n| !n.is_empty()) {
+            self.cursor = n;
+        }
+        Step::Read
+    }
+
+    /// Did the last page bring nothing new?
+    pub fn is_barren(&self) -> bool {
+        self.barren > 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +357,28 @@ mod tests {
         assert_eq!(p.status_code, 10201);
         assert_eq!(p.status_msg.as_deref(), Some("rate"));
         assert!(parse_list_page("<html>", 0).is_err());
+        assert!(parse_list_page("{}", 0).is_err(), "not an empty list");
+        let p = parse_list_page(r#"{"statusCode":0,"hasMore":false}"#, 0).unwrap();
+        assert!(p.items.is_empty() && !p.has_more);
+    }
+
+    #[test]
+    fn pager_reads_past_empty_pages_and_gives_up_eventually() {
+        let mut p = Pager::default();
+        assert_eq!(p.step(3, true, Some("3".into())), Step::Read);
+        assert_eq!(p.step(0, true, Some("6".into())), Step::Read);
+        assert_eq!(p.cursor, "6");
+        // No usable cursor: the same page is read again.
+        assert_eq!(p.step(0, true, None), Step::Read);
+        assert_eq!(p.cursor, "6");
+        assert_eq!(p.step(2, true, Some("9".into())), Step::Read);
+        assert!(!p.is_barren());
+        assert_eq!(p.step(0, false, None), Step::Done);
+
+        let mut p = Pager::default();
+        let steps: Vec<_> = (0..5).map(|_| p.step(0, true, Some("0".into()))).collect();
+        assert_eq!(steps[3], Step::Read);
+        assert_eq!(steps[4], Step::GiveUp);
     }
 
     fn me() -> Me {

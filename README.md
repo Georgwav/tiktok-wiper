@@ -7,7 +7,7 @@ A small desktop app (Rust, one window) that cleans up **your own** public TikTok
 - ✅ **Dry run** — shows exactly what would be removed and sends nothing
 - ✅ **Resume** — stop any time; next start continues where it left off
 - ✅ **Adaptive speed** — goes fast, slows down by itself when TikTok pushes back, stops before it gets dangerous
-- ✅ **Verify** — re-reads your list afterwards and offers "Retry failed"
+- ✅ **Verify** — after a reposts run the app re-reads your list several times and removes leftovers TikTok only shows later; "Verify" re-checks any time
 - 🚧 Save reposts to a collection first (milestone 2)
 - ✅ Remove comments: find your comments on the videos you name (pasted links, your TikTok data export, or every video from your reposts backups), back them up, delete them ([docs/COMMENTS.md](docs/COMMENTS.md))
 - ✅ **Zen** and Firefox (WebDriver BiDi), plus Chrome, Brave, Edge, Chromium, Arc, Vivaldi

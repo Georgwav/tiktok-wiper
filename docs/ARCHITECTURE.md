@@ -41,6 +41,8 @@ Start removing… ─► confirm dialog (count, order, selection)
                 ├─ RateLimit  → retry later, throttle ×2
                 ├─ Failed     → store.failed[id] = reason
                 └─ Captcha    → pause, ask user, retry same item after Continue
+        5. sweep (reposts): re-read the list, remove leftovers, until 3 complete
+           reads in a row show none (max 15 reads, max 3 removals per repost)
 ```
 
 ## Selection semantics
@@ -52,6 +54,11 @@ Input list: index 0 = newest (TikTok's order). Applied in this order:
 3. sort by `order`
 4. `FirstN(N)` (counted in the chosen order)
 5. remove ids already done
+
+**Late reposts.** TikTok does not show every repost on every read. For all / skip latest N / older than, the sweep also
+removes matching reposts that only show up later (backed up first). With "skip latest N" the N kept at the start stay
+protected, and a late one is only removed when it is listed after all of them. "First N" and retries never go beyond
+their own items.
 
 Step 5 after step 4 means resuming a "first 100" run that stopped at 40 does the remaining 60, not another 100.
 
@@ -67,7 +74,8 @@ Step 5 after step 4 means resuming a "first 100" run that stopped at 40 does the
 | other HTTP 4xx | failed |
 | JSON `status_code`/`statusCode` ≠ 0 with "frequent"/"limit"/"try again later" | rate limited |
 | JSON `status_code` ≠ 0 otherwise | failed (code + message logged) |
-| anything else | ok |
+| any other JSON object | ok |
+| blank or non-JSON answer | failed (not confirmed) |
 
 ## Designed-for-later
 
