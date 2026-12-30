@@ -19,6 +19,7 @@ pub mod gui;
 pub mod listing;
 pub mod model;
 pub mod page;
+pub mod page_bidi;
 pub mod paths;
 pub mod runner;
 pub mod selection;

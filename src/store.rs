@@ -17,6 +17,20 @@ pub struct Settings {
     pub delay_ms: u64,
     pub dry_run: bool,
     pub selection: Selection,
+    /// The video links in "Find your comments" (so they survive a restart).
+    #[serde(default)]
+    pub comment_videos: String,
+    /// Start the browser and connect as soon as the app opens.
+    #[serde(default = "yes")]
+    pub auto_connect: bool,
+    /// When TikTok won't answer the app's comment-list request: open every
+    /// video in the tab instead (slow, captcha-prone). Off by default.
+    #[serde(default)]
+    pub open_videos_fallback: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -28,6 +42,9 @@ impl Default for Settings {
             delay_ms: 400,
             dry_run: true,
             selection: Selection::default(),
+            comment_videos: String::new(),
+            auto_connect: true,
+            open_videos_fallback: false,
         }
     }
 }
@@ -53,6 +70,10 @@ pub struct StoreData {
     /// The account this state belongs to (so we never mix two accounts).
     #[serde(default)]
     pub account: Option<String>,
+    /// Videos whose comments were already checked for your comments (so a long
+    /// scan can be resumed after a restart).
+    #[serde(default)]
+    pub scanned_videos: BTreeSet<String>,
 }
 
 impl Default for StoreData {
@@ -66,6 +87,7 @@ impl Default for StoreData {
             last_list: Default::default(),
             last_backup: None,
             account: None,
+            scanned_videos: Default::default(),
         }
     }
 }
@@ -144,6 +166,28 @@ impl Store {
         self.data.failed.get(&a).cloned().unwrap_or_default()
     }
 
+    /// Add newly found comments to the known list (no duplicates) and number
+    /// them by date, newest = position 0, like TikTok's own lists.
+    pub fn add_comments(&mut self, found: Vec<Item>) -> usize {
+        let list = self
+            .data
+            .last_list
+            .entry(ActionKind::ListComments)
+            .or_default();
+        let mut added = 0;
+        for it in found {
+            if !list.iter().any(|i| i.id == it.id) {
+                list.push(it);
+                added += 1;
+            }
+        }
+        list.sort_by(|a, b| b.create_time.cmp(&a.create_time).then(b.id.cmp(&a.id)));
+        for (i, it) in list.iter_mut().enumerate() {
+            it.position = i;
+        }
+        added
+    }
+
     /// If a different account logs in, forget per-account progress.
     /// Returns true if something was reset.
     pub fn bind_account(&mut self, handle: &str) -> bool {
@@ -153,6 +197,7 @@ impl Store {
                 self.data.done.clear();
                 self.data.failed.clear();
                 self.data.last_list.clear();
+                self.data.scanned_videos.clear();
                 self.data.templates.retain(|k, _| !k.is_list()); // list URLs contain the old account's id
                 self.data.account = Some(handle.to_string());
                 true
@@ -168,6 +213,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Item;
 
     #[test]
     fn roundtrip_and_resume_state() {
@@ -195,6 +241,39 @@ mod tests {
         );
         assert_eq!(s.data.settings.concurrency, 3);
         assert!(s.done(ActionKind::DeleteComment).is_empty());
+    }
+
+    #[test]
+    fn comments_are_deduped_and_numbered_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path().join("s.json")).unwrap();
+        let c = |id: &str, t: i64| Item {
+            id: id.into(),
+            create_time: Some(t),
+            ..Default::default()
+        };
+        assert_eq!(s.add_comments(vec![c("1", 10), c("2", 30)]), 2);
+        assert_eq!(s.add_comments(vec![c("2", 30), c("3", 20)]), 1);
+        let l = &s.data.last_list[&ActionKind::ListComments];
+        let order: Vec<_> = l.iter().map(|i| (i.id.as_str(), i.position)).collect();
+        assert_eq!(order, [("2", 0), ("3", 1), ("1", 2)]);
+    }
+
+    #[test]
+    fn state_from_older_versions_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("state.json");
+        std::fs::write(
+            &p,
+            r#"{"version":1,"settings":{"browser_name":"Zen","debug_port":9333,"concurrency":3,"delay_ms":0,"dry_run":true,
+                "selection":{"order":"OldestFirst","range":{"SkipLatest":250},"exclude":[]}},
+                "done":{"remove_repost":["1"]}}"#,
+        )
+        .unwrap();
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.done(ActionKind::RemoveRepost).len(), 1, "progress kept");
+        assert!(s.data.settings.auto_connect);
+        assert!(s.data.settings.comment_videos.is_empty());
     }
 
     #[test]

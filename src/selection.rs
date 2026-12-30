@@ -17,8 +17,9 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Order {
-    #[default]
     NewestFirst,
+    /// Default: start with your oldest reposts.
+    #[default]
     OldestFirst,
 }
 
@@ -135,6 +136,7 @@ mod tests {
                 url: String::new(),
                 position: i,
                 create_time: Some(1_000_000 - i as i64 * 10),
+                parent_id: None,
             })
             .collect()
     }
@@ -144,9 +146,9 @@ mod tests {
     }
 
     #[test]
-    fn default_is_all_newest_first() {
+    fn default_is_all_oldest_first() {
         let q = build_queue(&items(4), &Selection::default(), &BTreeSet::new());
-        assert_eq!(ids(&q), ["1000", "1001", "1002", "1003"]);
+        assert_eq!(ids(&q), ["1003", "1002", "1001", "1000"]);
     }
 
     #[test]
@@ -164,7 +166,7 @@ mod tests {
         let mut it = items(4);
         it.reverse();
         let q = build_queue(&it, &Selection::default(), &BTreeSet::new());
-        assert_eq!(ids(&q), ["1000", "1001", "1002", "1003"]);
+        assert_eq!(ids(&q), ["1003", "1002", "1001", "1000"]);
     }
 
     #[test]
@@ -213,6 +215,7 @@ mod tests {
         // dates: 1_000_000, 999_990, 999_980, 999_970, None
         let sel = Selection {
             range: Range::OlderThan(999_985),
+            order: Order::NewestFirst,
             ..Default::default()
         };
         assert_eq!(
@@ -225,6 +228,7 @@ mod tests {
     fn exclude_list_is_respected() {
         let sel = Selection {
             exclude: ["1001".to_string(), "1003".to_string()].into(),
+            order: Order::NewestFirst,
             ..Default::default()
         };
         assert_eq!(
@@ -239,7 +243,7 @@ mod tests {
         let sel = Selection {
             range: Range::FirstN(2),
             exclude: ["1000".to_string()].into(),
-            ..Default::default()
+            order: Order::NewestFirst,
         };
         assert_eq!(
             ids(&build_queue(&items(4), &sel, &BTreeSet::new())),
@@ -251,6 +255,7 @@ mod tests {
     fn resume_skips_done_without_extending_first_n() {
         let sel = Selection {
             range: Range::FirstN(3),
+            order: Order::NewestFirst,
             ..Default::default()
         };
         let done: BTreeSet<String> = ["1000".to_string(), "1001".to_string()].into();
