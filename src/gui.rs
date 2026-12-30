@@ -965,6 +965,9 @@ impl App {
                 ui.label("Deleted comments can't be restored — not by the app and not by TikTok.");
             } else {
                 ui.label("Step 1 is automatic: your full reposts list is read again and saved as a backup (JSON + CSV) before anything is removed.");
+                if req.includes_late() {
+                    ui.label("Afterwards the app re-reads the list several times. Matching reposts that TikTok only shows then are backed up and removed too, so it can be more than the number above.");
+                }
                 ui.label("This can't be undone by the app — you would have to re-repost by hand from the backup.");
             }
             let _ = noun;

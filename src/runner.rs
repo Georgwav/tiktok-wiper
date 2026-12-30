@@ -60,7 +60,15 @@ pub fn classify(r: &RawResponse) -> Outcome {
     if r.status >= 400 {
         return Outcome::Failed(format!("HTTP {}", r.status));
     }
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r.text) {
+    // Only TikTok's own JSON answer counts as a confirmation: a blank answer or
+    // an HTML page says nothing about whether the item is gone.
+    let Some(v) = serde_json::from_str::<serde_json::Value>(&r.text)
+        .ok()
+        .filter(|v| v.is_object())
+    else {
+        return Outcome::Failed("TikTok did not confirm it (blank or unreadable answer)".into());
+    };
+    {
         let code = listing::status_code(&v);
         if code != 0 {
             let msg = listing::status_msg(&v).unwrap_or_default();
@@ -115,7 +123,7 @@ pub struct RunSpec {
 
 pub type Emit = Arc<dyn Fn(RunEvent) + Send + Sync>;
 
-async fn wait_while_paused(ctrl: &mut watch::Receiver<Control>) -> Control {
+pub(crate) async fn wait_while_paused(ctrl: &mut watch::Receiver<Control>) -> Control {
     loop {
         let c = *ctrl.borrow_and_update();
         if c != Control::Pause {
@@ -128,7 +136,7 @@ async fn wait_while_paused(ctrl: &mut watch::Receiver<Control>) -> Control {
 }
 
 /// Sleep, but wake early on Stop. Returns the control state afterwards.
-async fn sleep_ctrl(d: Duration, ctrl: &mut watch::Receiver<Control>) -> Control {
+pub(crate) async fn sleep_ctrl(d: Duration, ctrl: &mut watch::Receiver<Control>) -> Control {
     if d.is_zero() {
         return *ctrl.borrow();
     }
@@ -703,15 +711,20 @@ mod tests {
             }),
             Outcome::RateLimited(_)
         ));
-        assert_eq!(
-            classify(&RawResponse {
-                status: 200,
-                text: String::new(),
-                error: None,
-                signed: false
-            }),
-            Outcome::Ok
-        );
+        for text in ["", "<html></html>", "null"] {
+            assert!(
+                matches!(
+                    classify(&RawResponse {
+                        status: 200,
+                        text: text.into(),
+                        error: None,
+                        signed: false
+                    }),
+                    Outcome::Failed(_)
+                ),
+                "not a confirmation: {text:?}"
+            );
+        }
         assert!(matches!(
             classify(&RawResponse {
                 status: 0,
